@@ -29,7 +29,7 @@ export default function StoragePage() {
     onSuccess: ({ results }) => {
       const failed = Object.entries(results).filter(([, r]) => !r.ok);
       if (failed.length) toast.error(`Could not refresh: ${failed.map(([id, r]) => `${id} (${r.error})`).join(', ')}`);
-      else toast.success('Usage refreshed from Cloudinary');
+      else toast.success('Usage refreshed');
       qc.invalidateQueries({ queryKey: ['storage'] });
     },
     onError: (e) => toast.error(e.message),
@@ -48,7 +48,7 @@ export default function StoragePage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-semibold">Storage</h2>
-          <p className="mt-1 text-sm text-muted">Each Cloudinary account is separate, with its own quota. The platform decides where each file goes.</p>
+          <p className="mt-1 text-sm text-muted">Each storage account (Cloudflare R2) is separate, with its own quota. The platform decides where each file goes; legacy Cloudinary accounts only serve the files already in them.</p>
         </div>
         <Button variant="secondary" loading={refresh.isPending} onClick={() => refresh.mutate()}><RefreshCw className="size-4" /> Refresh usage</Button>
       </div>
@@ -62,7 +62,7 @@ export default function StoragePage() {
 
       {accounts.length === 0 ? (
         <Card><EmptyState icon={HardDrive} title="No storage accounts configured"
-          description="Add CLOUDINARY_ACCOUNT_1_* and CLOUDINARY_ACCOUNT_2_* to backend/.env and restart the API." /></Card>
+          description="Add R2_ACCOUNT_1_* and R2_ACCOUNT_2_* to the backend environment and restart the API." /></Card>
       ) : (
         <>
           <div className="grid gap-4 lg:grid-cols-2">

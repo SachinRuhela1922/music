@@ -33,8 +33,8 @@ const songSchema = new mongoose.Schema(
     bitrate: Number,
 
     isPublished: { type: Boolean, default: false },
-    // Licensing: offline download only when the platform has the right to allow it.
-    allowDownload: { type: Boolean, default: false },
+    // Offline download enabled by default for all uploaded songs.
+    allowDownload: { type: Boolean, default: true },
     playCount: { type: Number, default: 0 },
     likeCount: { type: Number, default: 0 },
     downloadCount: { type: Number, default: 0 },

@@ -30,6 +30,27 @@ services:
         generateValue: true
       - key: JWT_ADMIN_ACCESS_SECRET
         generateValue: true
+      - key: R2_ACCOUNT_1_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCOUNT_1_ACCESS_KEY_ID
+        sync: false
+      - key: R2_ACCOUNT_1_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_ACCOUNT_1_BUCKET
+        sync: false
+      - key: R2_ACCOUNT_1_PUBLIC_URL
+        sync: false
+      - key: R2_ACCOUNT_2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCOUNT_2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_ACCOUNT_2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_ACCOUNT_2_BUCKET
+        sync: false
+      - key: R2_ACCOUNT_2_PUBLIC_URL
+        sync: false
+      # Legacy Cloudinary accounts: keep until npm run migrate:r2 has run, then remove.
       - key: CLOUDINARY_ACCOUNT_1_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_ACCOUNT_1_API_KEY

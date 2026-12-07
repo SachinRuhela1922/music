@@ -161,7 +161,7 @@ export default function PlayerScreen() {
           <Pressable onPress={p.cycleRate} style={styles.pill} accessibilityLabel={`Playback speed ${p.rate}x`}>
             <Text style={{ color: p.rate === 1 ? colors.text : colors.accent, fontWeight: '700' }}>{p.rate}x</Text>
           </Pressable>
-          {dl.supported && song.allowDownload ? (
+          {dl.supported ? (
             <Pressable style={styles.pill} disabled={Boolean(dlState)} onPress={() => { dl.download(song); toast('Download started'); }} accessibilityLabel="Download">
               <Ionicons name={dlState === 'done' ? 'checkmark-circle' : 'arrow-down-circle-outline'} size={18} color={dlState === 'done' ? colors.success : colors.text} />
               <Text style={{ color: colors.text, fontWeight: '600' }}>

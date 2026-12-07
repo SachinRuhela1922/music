@@ -74,7 +74,7 @@ export function DownloadsProvider({ children }) {
 
   const download = useCallback((songs) => {
     if (!DOWNLOADS_SUPPORTED) return { added: 0, skipped: songs.length };
-    const list = (Array.isArray(songs) ? songs : [songs]).filter((s) => s.allowDownload && !items[s.id] && !jobsRef.current[s.id]);
+    const list = (Array.isArray(songs) ? songs : [songs]).filter((s) => !items[s.id] && !jobsRef.current[s.id]);
     if (list.length) {
       setJobs((j) => ({ ...j, ...Object.fromEntries(list.map((s) => [s.id, { song: s, status: 'queued', progress: 0 }])) }));
     }

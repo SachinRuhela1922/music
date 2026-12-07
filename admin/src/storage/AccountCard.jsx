@@ -31,6 +31,8 @@ export default function AccountCard({ account: a, isTarget }) {
   });
   const u = a.usage || {};
   const { percent, estimated } = a.computedUsage;
+  const isR2 = a.provider === 'r2';
+  const legacy = a.acceptsUploads === false;
 
   return (
     <Card className="flex flex-col gap-4 p-5">
@@ -46,6 +48,7 @@ export default function AccountCard({ account: a, isTarget }) {
           <Badge tone={STATUS_TONE[a.status]}>{a.status}</Badge>
           {isTarget && <Badge tone="accent">next uploads</Badge>}
           {!a.configured && <Badge tone="warning">not configured</Badge>}
+          {legacy && a.configured && <Badge tone="neutral">legacy · existing files only</Badge>}
         </div>
       </div>
 
@@ -61,21 +64,21 @@ export default function AccountCard({ account: a, isTarget }) {
         <p className="text-xs text-muted">
           Switches to the next account at {a.thresholdPercent}%.
           {u.creditsLimit != null && ` Credits ${u.creditsUsed ?? 0} / ${u.creditsLimit} (${u.plan || 'plan'}).`}
-          {a.capacityBytes ? ` Own budget ${formatBytes(a.capacityBytes)}.` : ''}
+          {a.capacityBytes ? ` ${isR2 ? 'Capacity' : 'Own budget'} ${formatBytes(a.capacityBytes)}.` : ''}
         </p>
       </div>
 
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-        <dt className="text-muted">Storage (Cloudinary)</dt><dd className="text-right tabular-nums">{formatBytes(u.storageBytes)}</dd>
-        <dt className="text-muted">Bandwidth (month)</dt><dd className="text-right tabular-nums">{formatBytes(u.bandwidthBytes)}</dd>
+        <dt className="text-muted">Storage ({isR2 ? 'bucket' : 'Cloudinary'})</dt><dd className="text-right tabular-nums">{formatBytes(u.storageBytes)}{isR2 && u.resources != null ? ` · ${formatNumber(u.resources)} objects` : ''}</dd>
+        {!isR2 && <><dt className="text-muted">Bandwidth (month)</dt><dd className="text-right tabular-nums">{formatBytes(u.bandwidthBytes)}</dd></>}
         <dt className="text-muted">Files from this platform</dt><dd className="text-right tabular-nums">{formatNumber(a.fileCount)} · {formatBytes(a.storedBytes)}</dd>
-        <dt className="text-muted">Max file size</dt><dd className="text-right tabular-nums">{formatBytes(u.maxFileBytes)}</dd>
+        {!isR2 && <><dt className="text-muted">Max file size</dt><dd className="text-right tabular-nums">{formatBytes(u.maxFileBytes)}</dd></>}
         <dt className="text-muted">Provider figures as of</dt><dd className="text-right">{u.reportedAt ? timeAgo(u.reportedAt) : 'not fetched'}</dd>
         <dt className="text-muted">Last checked</dt><dd className="text-right">{timeAgo(a.lastCheckedAt)}{a.latencyMs ? ` · ${a.latencyMs} ms` : ''}</dd>
       </dl>
 
       {a.lastError && <p className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{a.lastError}</p>}
-      {!a.availability.ok && !a.lastError && <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">Not used for new uploads: {a.availability.reason}</p>}
+      {!legacy && !a.availability.ok && !a.lastError && <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">Not used for new uploads: {a.availability.reason}</p>}
 
       <Button variant="secondary" className="mt-auto" loading={test.isPending} onClick={() => test.mutate()} disabled={!a.configured}>
         <PlugZap className="size-4" /> Test connection

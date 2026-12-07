@@ -119,7 +119,7 @@ export async function createSong(req, res) {
       lyrics: body.lyrics ?? '', description: body.description ?? '',
       coverImageUrl: coverAsset?.publicUrl ?? album?.coverImageUrl ?? null, coverAsset: coverAsset?._id ?? null,
       ...storageFields(audioAsset),
-      isPublished: Boolean(body.isPublished), allowDownload: Boolean(body.allowDownload),
+      isPublished: Boolean(body.isPublished), allowDownload: body.allowDownload ?? true,
       createdBy: req.admin._id,
     });
     created.length = 0; // owned by the song now

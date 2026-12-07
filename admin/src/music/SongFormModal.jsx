@@ -9,7 +9,7 @@ import { formatBytes } from '../utils/format.js';
 
 const empty = {
   songName: '', artistName: '', albumTitle: '', genre: '', language: '', releaseDate: '',
-  lyrics: '', description: '', isPublished: true, allowDownload: false,
+  lyrics: '', description: '', isPublished: true, allowDownload: true,
 };
 
 function FilePick({ label, accept, file, onPick, icon: Icon, hint, preview }) {
@@ -167,7 +167,7 @@ export default function SongFormModal({ open, song, onClose, options, initialAss
         {busy && (
           <div className="sm:col-span-2">
             <div className="h-1.5 overflow-hidden rounded-full bg-surface-2"><div className="h-full bg-accent transition-[width]" style={{ width: `${Math.round(progress * 100)}%` }} /></div>
-            <p className="mt-1 text-xs text-muted">{progress < 1 ? `Uploading ${Math.round(progress * 100)}%` : 'Storing in Cloudinary…'}</p>
+            <p className="mt-1 text-xs text-muted">{progress < 1 ? `Uploading ${Math.round(progress * 100)}%` : 'Processing and storing…'}</p>
           </div>
         )}
         {error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger sm:col-span-2">{error}</p>}

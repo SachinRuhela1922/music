@@ -118,7 +118,7 @@ export async function createSongFromAsset(asset, { filePath = null, adminId = nu
       lyrics: tags.lyrics ?? '', description: '',
       coverImageUrl: cover?.publicUrl ?? album?.coverImageUrl ?? null, coverAsset: cover?._id ?? null,
       ...fields,
-      isPublished: Boolean(publish), allowDownload: Boolean(overrides.allowDownload),
+      isPublished: Boolean(publish), allowDownload: overrides.allowDownload ?? true,
       createdBy: adminId,
     });
   } catch (err) {

@@ -31,16 +31,29 @@ export class ApiError extends Error {
   }
 }
 
-async function rawFetch(path, { method = 'GET', body, token, signal } = {}) {
+const REQUEST_TIMEOUT_MS = 60_000;
+
+async function rawFetch(path, { method = 'GET', body, token, signal, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
+  const ac = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
+  const onAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   let res;
   try {
-    res = await fetch(`${API_URL}/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal });
+    res = await fetch(`${API_URL}/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: ac.signal });
   } catch (err) {
-    if (err?.name === 'AbortError') throw err;
-    throw new ApiError(0);
+    if (err?.name === 'AbortError' && !timedOut) throw err;
+    throw new ApiError(0, timedOut ? { error: { message: 'Connection timed out. Check your internet and try again.' } } : undefined);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
   const text = res.status === 204 ? '' : await res.text();
   let data = null;

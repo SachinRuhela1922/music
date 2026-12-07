@@ -19,14 +19,15 @@ const usageSchema = new mongoose.Schema(
 
 const storageAccountSchema = new mongoose.Schema(
   {
-    accountId: { type: String, required: true, unique: true }, // "cloudinary-1"
+    accountId: { type: String, required: true, unique: true }, // "r2-1", "cloudinary-1"
     provider: { type: String, required: true },
     label: String,
-    bucketName: String, // Cloudinary cloud name
+    bucketName: String, // R2 bucket or Cloudinary cloud name
     priority: { type: Number, required: true },
     configured: { type: Boolean, default: true },
     thresholdPercent: Number,
     capacityBytes: { type: Number, default: null },
+    acceptsUploads: { type: Boolean, default: true }, // false: legacy account, existing files only
     status: { type: String, enum: ['unknown', 'healthy', 'unhealthy'], default: 'unknown' },
     lastCheckedAt: Date,
     lastError: { type: String, default: null },

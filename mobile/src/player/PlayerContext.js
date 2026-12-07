@@ -4,7 +4,7 @@ import { createAudioPlayer, setAudioModeAsync, useAudioPlayerStatus } from 'expo
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { api } from '../services/api';
 import { kv, KEYS } from '../services/kv';
-import { getLocalUri } from '../downloads/store';
+import { getLocalUri, loadIndex } from '../downloads/store';
 
 /**
  * One audio player for the whole app, so playback survives navigation.
@@ -41,12 +41,20 @@ export function PlayerProvider({ children }) {
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState(null);
   const [loadingId, setLoadingId] = useState(null);
+  const [wantPlay, setWantPlay] = useState(false);
 
   const current = index >= 0 ? queue[index] : null;
   const loadedId = useRef(null); // song id currently loaded into the player
   const pendingSeek = useRef(null);
   const restored = useRef(false);
   const urlCache = useRef(new Map());
+  const randomPool = useRef({ at: 0, items: [] });
+  const randomBusy = useRef(false);
+  const playedIds = useRef(new Set()); // songs played this session (autoplay skips them)
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const loadSeq = useRef(0);
+  const loadAbort = useRef(null);
   const listen = useRef({ id: null, seconds: 0, lastTime: 0, reported: false });
 
   // ---------- audio session: background playback ----------
@@ -113,22 +121,30 @@ export function PlayerProvider({ children }) {
   }, [status.currentTime, status.playing, current, reportListen]);
 
   // ---------- loading a track ----------
-  const resolveUrl = useCallback(async (song) => {
+  const resolveUrl = useCallback(async (song, signal) => {
     const local = await getLocalUri(song.id);
     if (local) return local;
     if (urlCache.current.has(song.id)) return urlCache.current.get(song.id);
-    const res = await api(`/songs/${song.id}/stream`);
+    const res = await api(`/songs/${song.id}/stream`, { signal });
     urlCache.current.set(song.id, res.url);
     return res.url;
   }, []);
 
   const load = useCallback(async (song, { autoplay = true, startAt = null } = {}) => {
+    const seq = ++loadSeq.current;
+    loadAbort.current?.abort();
+    const ac = new AbortController();
+    loadAbort.current = ac;
+
     reportListen(true);
     listen.current = { id: song.id, seconds: 0, lastTime: startAt || 0, reported: false };
+    playedIds.current.add(song.id);
     setError(null);
     setLoadingId(song.id);
+    setWantPlay(autoplay);
     try {
-      const uri = await resolveUrl(song);
+      const uri = await resolveUrl(song, ac.signal);
+      if (seq !== loadSeq.current) return;
       player.replace({ uri });
       loadedId.current = song.id;
       pendingSeek.current = startAt;
@@ -143,12 +159,28 @@ export function PlayerProvider({ children }) {
         }, { showSeekForward: true, showSeekBackward: true });
       } catch { /* not supported on this platform */ }
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== loadSeq.current) return;
+      urlCache.current.delete(song.id);
       loadedId.current = null;
+      setWantPlay(false);
       setError(err.message || 'Could not play this song');
     } finally {
-      setLoadingId(null);
+      if (seq === loadSeq.current) setLoadingId(null);
     }
   }, [player, rate, volume, muted, resolveUrl, reportListen]);
+
+  // Recover if the native player stalls without loading (e.g. connection dropped mid-stream).
+  useEffect(() => {
+    if (!current || !wantPlay || loadingId || loadedId.current !== current.id || status.isLoaded || status.playing) return undefined;
+    const t = setTimeout(() => {
+      loadedId.current = null;
+      urlCache.current.delete(current.id);
+      setWantPlay(false);
+      player.pause();
+      setError('Could not load audio. Check connection and tap play.');
+    }, 20_000);
+    return () => clearTimeout(t);
+  }, [current, wantPlay, loadingId, status.isLoaded, status.playing, player]);
 
   // Apply a pending seek once the new source is loaded (restore / resume position).
   useEffect(() => {
@@ -184,34 +216,114 @@ export function PlayerProvider({ children }) {
     load(queue[i]);
   }, [queue, load]);
 
-  const next = useCallback((auto = false) => {
+  // Picks the next "autoplay" song: never one already in the queue or played this session, and
+  // preferably by the same artist or in the same genre as the current song. Only when every
+  // song has been heard does it start over (still skipping the current one and the recent ones).
+  const pickRandomSong = useCallback(async (currentSong) => {
+    let items = randomPool.current.items;
+    if (!items.length || Date.now() - randomPool.current.at > 60_000) {
+      try {
+        const [fresh, popular] = await Promise.all([
+          api('/songs?limit=50'),
+          api('/songs?limit=50&sort=popular').catch(() => null),
+        ]);
+        const byId = new Map();
+        for (const s of [...(fresh?.items || []), ...(popular?.items || [])]) byId.set(s.id, s);
+        if (byId.size) {
+          items = [...byId.values()];
+          randomPool.current = { at: Date.now(), items };
+        }
+      } catch {
+        const idx = await loadIndex();
+        items = Object.values(idx).map((e) => e.song).filter(Boolean);
+      }
+    }
+    if (!items.length) return null;
+    const inQueue = new Set(queueRef.current.map((s) => s.id));
+    let pool = items.filter((s) => !inQueue.has(s.id) && !playedIds.current.has(s.id));
+    if (!pool.length) {
+      // Everything has been played: start a new round, keeping the last few out.
+      const recent = queueRef.current.slice(-Math.min(5, Math.floor(items.length / 2))).map((s) => s.id);
+      playedIds.current = new Set();
+      pool = items.filter((s) => s.id !== currentSong?.id && !recent.includes(s.id));
+      if (!pool.length) pool = items.filter((s) => s.id !== currentSong?.id);
+    }
+    if (!pool.length) return null;
+    const similar = currentSong
+      ? pool.filter((s) => (s.artistName && s.artistName === currentSong.artistName) || (s.genre && s.genre === currentSong.genre))
+      : [];
+    const from = similar.length && Math.random() < 0.6 ? similar : pool;
+    return from[Math.floor(Math.random() * from.length)];
+  }, []);
+
+  const playRandom = useCallback(async ({ prepend = false } = {}) => {
+    if (randomBusy.current) return;
+    randomBusy.current = true;
+    const excludeId = current?.id;
+    setError(null);
+    setWantPlay(true);
+    if (excludeId) setLoadingId(excludeId);
+    try {
+      const pick = await pickRandomSong(current);
+      if (!pick) {
+        if (excludeId) setLoadingId(null);
+        if (!status.playing) setWantPlay(false);
+        player.seekTo(0).catch(() => {});
+        return;
+      }
+      if (prepend) {
+        setQueue((q) => [pick, ...q]);
+        setIndex(0);
+      } else {
+        const nextIdx = queueRef.current.length;
+        setQueue((q) => [...q, pick]);
+        setIndex(nextIdx);
+      }
+      load(pick);
+    } finally {
+      randomBusy.current = false;
+    }
+  }, [current, pickRandomSong, load, player, status.playing]);
+
+  const next = useCallback(() => {
     if (!queue.length) return;
     if (index + 1 < queue.length) return goTo(index + 1);
-    if (repeat === 'all' || !auto) return goTo(0);
-    player.pause(); // end of queue
-    player.seekTo(0).catch(() => {});
-  }, [queue, index, repeat, goTo, player]);
+    if (repeat === 'all' && queue.length > 1) return goTo(0);
+    // End of the queue (manual Next or the last song finished): keep the music going with a
+    // new song that hasn't been played yet.
+    return playRandom({ prepend: false });
+  }, [queue, index, repeat, goTo, playRandom]);
 
   const previous = useCallback(() => {
-    if (status.currentTime > 3 || index <= 0) {
+    if (index <= 0) {
+      playRandom({ prepend: true });
+      return;
+    }
+    if (status.currentTime > 3) {
       player.seekTo(0).catch(() => {});
       return;
     }
     goTo(index - 1);
-  }, [status.currentTime, index, goTo, player]);
+  }, [status.currentTime, index, goTo, playRandom, player]);
 
   const togglePlay = useCallback(() => {
     if (!current) return;
-    if (loadedId.current !== current.id) {
-      load(current, { startAt: pendingSeek.current });
+    if (loadedId.current !== current.id || !status.isLoaded) {
+      if (loadingId === current.id) return;
+      const resumeAt = loadedId.current === current.id && status.currentTime > 0 ? status.currentTime : pendingSeek.current;
+      load(current, { startAt: resumeAt });
       return;
     }
-    if (status.playing) player.pause();
-    else {
+    if (status.playing) {
+      setWantPlay(false);
+      player.pause();
+    } else {
+      setError(null);
+      setWantPlay(true);
       if (status.didJustFinish || (status.duration && status.currentTime >= status.duration - 0.5)) player.seekTo(0).catch(() => {});
       player.play();
     }
-  }, [current, status, player, load]);
+  }, [current, status, loadingId, player, load]);
 
   const seek = useCallback((sec) => {
     if (loadedId.current === current?.id) player.seekTo(sec).catch(() => {});
@@ -254,15 +366,19 @@ export function PlayerProvider({ children }) {
 
   const addToQueue = useCallback((song) => {
     if (!queue.length) return playSong(song);
+    // A song already waiting later in the queue is not added twice.
+    if (queue.slice(index + 1).some((s) => s.id === song.id)) return;
     setQueue((q) => [...q, song]);
     setOriginal((o) => (o ? [...o, song] : o));
-  }, [queue.length, playSong]);
+  }, [queue, index, playSong]);
 
   const playNext = useCallback((song) => {
     if (!queue.length) return playSong(song);
-    setQueue((q) => [...q.slice(0, index + 1), song, ...q.slice(index + 1)]);
+    if (song.id === queue[index]?.id) return;
+    // Move it up if it was already waiting later in the queue, instead of duplicating it.
+    setQueue((q) => [...q.slice(0, index + 1), song, ...q.slice(index + 1).filter((s) => s.id !== song.id)]);
     setOriginal((o) => (o ? [...o, song] : o));
-  }, [queue.length, index, playSong]);
+  }, [queue, index, playSong]);
 
   const removeFromQueue = useCallback((i) => {
     if (i === index) return; // remove the playing track by skipping instead
@@ -271,9 +387,14 @@ export function PlayerProvider({ children }) {
   }, [index]);
 
   const clearQueue = useCallback(() => {
+    loadSeq.current++;
+    loadAbort.current?.abort();
     player.pause();
     if (LOCK_SCREEN_SUPPORTED) player.clearLockScreenControls?.();
     loadedId.current = null;
+    setWantPlay(false);
+    setLoadingId(null);
+    setError(null);
     setQueue([]);
     setIndex(-1);
     setOriginal(null);
@@ -310,10 +431,10 @@ export function PlayerProvider({ children }) {
   const live = loadedId.current === current?.id;
   const statusValue = useMemo(() => ({
     playing: live && status.playing,
-    buffering: (live && status.isBuffering && status.playing) || loadingId === current?.id,
+    buffering: loadingId === current?.id || (live && (status.isBuffering || (wantPlay && !status.playing && !status.isLoaded))),
     position: live ? status.currentTime : pendingSeek.current ?? 0,
     duration: (live && status.duration) || current?.duration || 0,
-  }), [live, status.playing, status.isBuffering, status.currentTime, status.duration, loadingId, current]);
+  }), [live, status.playing, status.isBuffering, status.isLoaded, status.currentTime, status.duration, loadingId, wantPlay, current]);
 
   return (
     <PlayerContext.Provider value={value}>

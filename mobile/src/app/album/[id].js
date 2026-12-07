@@ -16,7 +16,7 @@ export default function AlbumScreen() {
   const album = data?.album;
   const songs = data?.songs ?? [];
   const total = songs.reduce((n, s) => n + (s.duration || 0), 0);
-  const downloadable = songs.filter((s) => s.allowDownload);
+  const downloadable = songs;
   const year = album?.releaseDate ? new Date(album.releaseDate).getFullYear() : null;
 
   return (

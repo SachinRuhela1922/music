@@ -62,7 +62,7 @@ export default function UploadPanel({ accounts }) {
   return (
     <Card className="p-5">
       <h3 className="text-sm font-semibold">Upload audio</h3>
-      <p className="mt-1 text-sm text-muted">Stores one file in Cloudinary and records where it lives. Bulk upload and song details come with Music Management.</p>
+      <p className="mt-1 text-sm text-muted">Stores one audio file and adds it to the app as a song. For many files use Bulk Upload.</p>
 
       <div
         role="button" tabIndex={0}
@@ -91,7 +91,7 @@ export default function UploadPanel({ accounts }) {
           <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
             <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.round(state.progress * 100)}%` }} />
           </div>
-          <p className="text-xs text-muted">{state.progress < 1 ? `Sending ${Math.round(state.progress * 100)}%` : 'Storing in Cloudinary…'}</p>
+          <p className="text-xs text-muted">{state.progress < 1 ? `Sending ${Math.round(state.progress * 100)}%` : 'Processing and storing…'}</p>
         </div>
       )}
       {state.status === 'failed' && <p role="alert" className="mt-4 rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{state.error}</p>}

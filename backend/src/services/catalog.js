@@ -4,6 +4,11 @@ import { Album } from '../models/Album.js';
 import { Song } from '../models/Song.js';
 import { Favorite } from '../models/Library.js';
 import { searchKey } from '../utils/slug.js';
+import { storageConfig } from '../config/storage.js';
+
+// Public URL prefixes of the R2 buckets: their files have pre-made variants (see r2Provider).
+const R2_BASES = storageConfig.accounts.filter((a) => a.type === 'r2').map((a) => `${a.publicUrl.replace(/\/$/, '')}/`);
+const isR2 = (url) => R2_BASES.some((b) => url.startsWith(b));
 
 // ---------- artists / albums ----------
 
@@ -63,9 +68,10 @@ export async function refreshAlbumStats(albumId) {
 
 // ---------- artwork URLs ----------
 
-/** Cloudinary on-the-fly transformation for compressed thumbnails; other URLs are returned unchanged. */
+/** Compressed thumbnails: the R2 300 px copy, or a Cloudinary transformation; other URLs unchanged. */
 export function imageVariant(url, size = 300) {
   if (!url) return null;
+  if (isR2(url)) return size <= 320 ? url.replace(/\.jpg$/i, '.300.jpg') : url;
   const marker = '/image/upload/';
   const i = url.indexOf(marker);
   if (!url.includes('res.cloudinary.com') || i === -1) return url;
@@ -87,7 +93,7 @@ export function songItem(s, likedSet) {
     duration: s.duration,
     coverUrl: imageVariant(s.coverImageUrl, 600),
     thumbUrl: imageVariant(s.coverImageUrl, 160),
-    allowDownload: Boolean(s.allowDownload),
+    allowDownload: true,
     playCount: s.playCount ?? 0,
     liked: likedSet ? likedSet.has(String(s._id)) : undefined,
   };
@@ -144,6 +150,8 @@ export const STREAM_BITRATES = { normal: 128, auto: 192, high: 256 };
 export const DOWNLOAD_BITRATE = 256;
 
 export function audioVariantUrl(url, kbps = STREAM_BITRATES.auto) {
+  // R2: files are stored pre-transcoded at 256 kbps plus a 128 kbps copy.
+  if (url && isR2(url)) return kbps <= 128 ? url.replace(/\.m4a$/i, '.128.m4a') : url;
   if (!url || !/res\.cloudinary\.com\/[^/]+\/video\/upload\//.test(url)) return url; // other hosts: as stored
   return url
     .replace('/video/upload/', `/video/upload/br_${kbps}k/`)
@@ -153,6 +161,6 @@ export function audioVariantUrl(url, kbps = STREAM_BITRATES.auto) {
 /** Ask the CDN to create the default stream variant now, so the first play starts instantly. */
 export function prewarmStream(url) {
   const variant = audioVariantUrl(url);
-  if (!variant || variant === url || process.env.NODE_ENV === 'test') return;
+  if (!variant || variant === url || isR2(url) || process.env.NODE_ENV === 'test') return;
   fetch(variant, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(120_000) }).catch(() => {});
 }

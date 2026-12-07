@@ -42,6 +42,7 @@ export class StorageManager {
             configured: true,
             thresholdPercent: p.thresholdPercent,
             capacityBytes: p.capacityBytes ?? null,
+            acceptsUploads: p.acceptsUploads !== false,
           },
         },
         { upsert: true },
@@ -152,7 +153,9 @@ export class StorageManager {
   async selectAccount({ fileSize = 0, manualAccountId = null, exclude = [] } = {}) {
     const settings = await getSetting('storage');
     const pinned = manualAccountId || (!settings.autoSelect ? settings.manualAccountId : null);
-    const docs = await StorageAccount.find({ accountId: { $in: [...this.providers.keys()] } }).sort({ priority: 1 }).lean();
+    // Legacy accounts (Cloudinary once R2 is set up) keep serving their files but take no new uploads.
+    const uploadable = [...this.providers.values()].filter((p) => p.acceptsUploads !== false).map((p) => p.id);
+    const docs = await StorageAccount.find({ accountId: { $in: uploadable } }).sort({ priority: 1 }).lean();
 
     if (pinned) {
       const acc = docs.find((d) => d.accountId === pinned);
@@ -218,6 +221,8 @@ export class StorageManager {
           return await this.recordUpload({ kind, accountId, provider: p, res, checksum, originalName, fileSize, adminId, attempts, started });
         } catch (err) {
           if (err.code === 'DUPLICATE_FILE') throw err;
+          // The file itself could not be processed: another account would fail the same way.
+          if (err.mediaError) throw ApiError.badRequest(err.message, { code: 'INVALID_MEDIA' });
           lastErr = err;
           if (!err.transient) break;
           if (i + 1 < MAX_UPLOAD_TRIES_PER_ACCOUNT) await this.sleep(500 * (i + 1));

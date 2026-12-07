@@ -85,7 +85,7 @@ export default function AssetsTable() {
       )}
       <ConfirmDialog
         open={Boolean(toDelete)} danger title="Delete file"
-        message={toDelete && `Delete "${toDelete.originalName}" from ${toDelete.storageAccountId}? The file is removed from Cloudinary and cannot be recovered.`}
+        message={toDelete && `Delete "${toDelete.originalName}" from ${toDelete.storageAccountId}? The file is removed from storage and cannot be recovered.`}
         confirmLabel="Delete" loading={del.isPending}
         onCancel={() => setToDelete(null)} onConfirm={() => del.mutate(toDelete._id)}
       />

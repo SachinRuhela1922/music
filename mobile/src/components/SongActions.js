@@ -110,12 +110,11 @@ export function SongActionsProvider({ children }) {
                 {state.context?.playlistId && state.context?.isOwner ? (
                   <Action icon="remove-circle-outline" label="Remove from this playlist" onPress={removeFromPlaylist} />
                 ) : null}
-                {dl.supported && song.allowDownload ? (
+                {dl.supported ? (
                   dlState === 'done'
                     ? <Action icon="trash-outline" label="Remove download" onPress={() => { dl.remove(song.id); toast('Download removed'); close(); }} />
                     : <Action icon="arrow-down-circle-outline" label={dlState ? 'Downloading…' : 'Download'} disabled={Boolean(dlState)} onPress={() => { dl.download(song); toast('Download started'); close(); }} />
                 ) : null}
-                {!song.allowDownload ? <Action icon="lock-closed-outline" label="Download not available for this song" disabled /> : null}
                 <Action icon="person-outline" label="Go to artist" onPress={() => { close(); router.push(`/artist/${song.artist.id}`); }} />
                 {song.album?.id ? <Action icon="disc-outline" label="Go to album" onPress={() => { close(); router.push(`/album/${song.album.id}`); }} /> : null}
               </ScrollView>

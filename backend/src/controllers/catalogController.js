@@ -81,10 +81,9 @@ export async function streamSong(req, res) {
   res.json({ url, format, duration: song.duration, fileSize: song.fileSize });
 }
 
-/** Licence check, then a download grant. No artificial per-user limits. */
+/** Download grant for any published song. No artificial per-user limits. */
 export async function downloadSong(req, res) {
   const song = await publishedSong(req.params.id);
-  if (!song.allowDownload) throw ApiError.forbidden('This song is not licensed for offline download', { code: 'DOWNLOAD_NOT_ALLOWED' });
   const existing = await Download.findOneAndUpdate(
     { user: req.user._id, song: song._id },
     { $inc: { count: 1 }, $set: { lastDownloadedAt: new Date() } },

@@ -18,7 +18,7 @@ const mediaAssetSchema = new mongoose.Schema(
     duration: Number,
     checksum: { type: String, required: true }, // sha256 of the original bytes
     originalName: String,
-    status: { type: String, enum: ['stored', 'deleting', 'deleted'], default: 'stored', index: true },
+    status: { type: String, enum: ['stored', 'deleting', 'deleted', 'migrated'], default: 'stored', index: true },
     uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },
     deletedAt: Date,
   },

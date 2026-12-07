@@ -106,20 +106,21 @@ test('search: prefix, words across fields, sections, suggestions', async () => {
   assert.equal(r.body.songs.length, 0);
 });
 
-test('stream needs login and uses the song mapping; download respects licence', async () => {
+test('stream needs login and uses the song mapping; all songs are downloadable', async () => {
   const free = await createSong({ songName: 'Free Song', artistName: 'A', allowDownload: 'true' }, { cover: false }).expect(201);
-  const locked = await createSong({ songName: 'Locked Song', artistName: 'A' }, { cover: false }).expect(201);
+  const defaultSong = await createSong({ songName: 'Default Song', artistName: 'A' }, { cover: false }).expect(201);
+  assert.equal(defaultSong.body.song.allowDownload, true);
   await request(app).get(`/api/songs/${free.body.song._id}/stream`).expect(401);
   const s = await request(app).get(`/api/songs/${free.body.song._id}/stream`).set(userAuth).expect(200);
   assert.equal(s.body.url, free.body.song.audioUrl);
   const d = await request(app).post(`/api/songs/${free.body.song._id}/download`).set(userAuth).expect(200);
   assert.equal(d.body.url, free.body.song.audioUrl);
-  const no = await request(app).post(`/api/songs/${locked.body.song._id}/download`).set(userAuth).expect(403);
-  assert.equal(no.body.error.code, 'DOWNLOAD_NOT_ALLOWED');
+  const d2 = await request(app).post(`/api/songs/${defaultSong.body.song._id}/download`).set(userAuth).expect(200);
+  assert.equal(d2.body.url, defaultSong.body.song.audioUrl);
   await request(app).post(`/api/songs/${free.body.song._id}/download`).set(userAuth).expect(200);
   assert.equal((await Song.findById(free.body.song._id)).downloadCount, 1, 'counted once per user');
   const dl = await request(app).get('/api/me/downloads').set(userAuth).expect(200);
-  assert.equal(dl.body.items.length, 1);
+  assert.equal(dl.body.items.length, 2);
 });
 
 test('plays count only after the threshold and are de-duplicated', async () => {

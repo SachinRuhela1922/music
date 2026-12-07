@@ -9,7 +9,7 @@ import { Badge, Button, Card, Input } from '../components/ui/index.jsx';
 import { cn, formatBytes } from '../utils/format.js';
 
 const EXT = /\.(mp3|m4a|wav|flac|ogg)$/i;
-const MAX_BYTES = 100 * 1024 * 1024; // Cloudinary Free plan per-file limit for audio
+const MAX_BYTES = 100 * 1024 * 1024; // server limit (UPLOAD_MAX_AUDIO_MB)
 const CONCURRENCY = 3;
 let seq = 0;
 
@@ -58,7 +58,7 @@ export default function BulkUploadPage() {
   const qc = useQueryClient();
   const [items, setItems] = useState([]); // { id, file, status, progress, error, song }
   const [running, setRunning] = useState(false);
-  const [defaults, setDefaults] = useState({ artistName: '', albumTitle: '', genre: '', language: '', isPublished: true, allowDownload: false });
+  const [defaults, setDefaults] = useState({ artistName: '', albumTitle: '', genre: '', language: '', isPublished: true, allowDownload: true });
   const jobs = useRef(new Map()); // id -> { abort }
   const itemsRef = useRef(items);
   useEffect(() => { itemsRef.current = items; }, [items]);

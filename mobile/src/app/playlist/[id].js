@@ -113,7 +113,7 @@ export default function PlaylistScreen() {
 
   if (mode === 'reorder' && p) return <ReorderView playlist={p} songs={songs} onDone={() => setMode(null)} />;
 
-  const downloadable = songs.filter((s) => s.allowDownload);
+  const downloadable = songs;
   return (
     <>
       <CollectionScreen
