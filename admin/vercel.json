@@ -5,7 +5,7 @@
   "outputDirectory": "dist",
   "redirects": [{ "source": "/", "destination": "/admin/", "permanent": false }],
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://sachin-music-api.onrender.com/api/:path*" },
+    { "source": "/api/:path*", "destination": "https://music-a6jn.onrender.com/api/:path*" },
     { "source": "/admin/:path*", "destination": "/admin/index.html" }
   ],
   "headers": [
