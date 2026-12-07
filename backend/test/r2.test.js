@@ -138,3 +138,11 @@ test('migration with deleteOld removes the Cloudinary copies', async () => {
   assert.equal(legacy.objects.size, 0);
   await fs.rm(f);
 });
+
+test('R2 account ids (r2-1) are accepted by the storage validators', async () => {
+  const { storageSettingsSchema, accountParam } = await import('../src/validators/storage.js');
+  assert.ok(storageSettingsSchema.safeParse({ autoSelect: false, manualAccountId: 'r2-1' }).success);
+  assert.ok(accountParam.safeParse({ accountId: 'r2-2' }).success);
+  assert.ok(accountParam.safeParse({ accountId: 'cloudinary-1' }).success);
+  assert.ok(!accountParam.safeParse({ accountId: '../x' }).success);
+});

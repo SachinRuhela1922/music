@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { objectId } from './auth.js';
 
-const accountId = z.string().regex(/^[a-z]+-\d+$/, 'Invalid account id');
+// "r2-1", "cloudinary-2", ...
+export const accountId = z.string().regex(/^[a-z][a-z0-9]*-\d+$/, 'Invalid account id');
 
 export const accountParam = z.object({ accountId });
 export const storageSettingsSchema = z

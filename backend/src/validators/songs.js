@@ -16,7 +16,7 @@ export const songFields = {
   description: z.string().max(2000).optional(),
   isPublished: boolish.optional(),
   allowDownload: boolish.optional(),
-  accountId: z.string().regex(/^[a-z]+-\d+$/).optional(),
+  accountId: z.string().regex(/^[a-z][a-z0-9]*-\d+$/).optional(),
 };
 
 export const createSongSchema = z.object({ ...songFields, audioAssetId: objectId.optional() });
@@ -34,7 +34,7 @@ export const adminSongsQuery = z.object({
   genre: z.string().trim().max(60).optional(),
   language: z.string().trim().max(40).optional(),
   published: z.enum(['true', 'false']).optional(),
-  accountId: z.string().regex(/^[a-z]+-\d+$/).optional(),
+  accountId: z.string().regex(/^[a-z][a-z0-9]*-\d+$/).optional(),
 });
 
 export const bulkIdsSchema = z.object({ ids: z.array(objectId).min(1).max(200) });
