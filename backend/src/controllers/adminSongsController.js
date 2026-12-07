@@ -8,7 +8,12 @@ import { escapeRegex, searchKey } from '../utils/slug.js';
 import { audit } from '../services/audit.js';
 import { getStorageManager } from '../services/storage/index.js';
 import { hasPermission, PERMISSIONS } from '../config/roles.js';
-import { createSongFromAsset, importUnlinkedAudio, storageFields } from '../services/songImport.js';
+import {
+  createSongFromAsset, importUnlinkedAudio, readTags, resolveNames, sameNameSongs, storageFields,
+} from '../services/songImport.js';
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env.js';
+import { storageConfig } from '../config/storage.js';
 import {
   findOrCreateAlbum, findOrCreateArtist, imageVariant, prewarmStream, refreshAlbumStats, refreshArtistStats,
 } from '../services/catalog.js';
@@ -345,31 +350,149 @@ export async function bulkUploadOne(req, res) {
     requireStorageChoice(req, b.accountId);
     if (!(await detectAudioFormat(file.path))) throw ApiError.badRequest('Not a supported audio file (MP3, M4A, WAV, FLAC, OGG)', { code: 'INVALID_FILE_CONTENT' });
     const publish = b.isPublished !== false && hasPermission(req.admin.role, PERMISSIONS.MUSIC_PUBLISH);
+    const overrides = { artistName: b.artistName, albumTitle: b.albumTitle, genre: b.genre, language: b.language, allowDownload: b.allowDownload };
+    const tags = await readTags(file.path);
+
+    // Same exact file already a song?
+    const checksum = await sha256File(file.path);
+    const sameFile = await MediaAsset.findOne({ checksum, status: 'stored' }).select('_id').lean();
+    const owner = sameFile && await Song.findOne({ audioAsset: sameFile._id }).select('songName artistName storageAccountId').lean();
+    if (owner) return res.json({ status: 'duplicate', song: owner });
+    // Another song with the same name: wait for the admin's approval.
+    if (!b.allowDuplicateName) {
+      const held = await nameConflict(tags, file.originalname, overrides);
+      if (held) return res.json(held);
+    }
 
     let asset;
     try {
       asset = await getStorageManager().uploadAudio({
         filePath: file.path, originalName: file.originalname.slice(0, 255), fileSize: file.size,
-        checksum: await sha256File(file.path), adminId: req.admin._id, manualAccountId: b.accountId ?? null,
+        checksum, adminId: req.admin._id, manualAccountId: b.accountId ?? null,
       });
     } catch (err) {
       const existingId = err.code === 'DUPLICATE_FILE' ? err.details?.assetId : null;
       if (!existingId) throw err;
-      const owner = await Song.findOne({ audioAsset: existingId }).select('songName artistName storageAccountId').lean();
-      if (owner) return res.json({ status: 'duplicate', song: owner });
+      const taken = await Song.findOne({ audioAsset: existingId }).select('songName artistName storageAccountId').lean();
+      if (taken) return res.json({ status: 'duplicate', song: taken });
       asset = await MediaAsset.findById(existingId); // stored earlier but never became a song
     }
 
-    const { song } = await createSongFromAsset(asset, {
-      filePath: file.path, adminId: req.admin._id, publish,
-      overrides: { artistName: b.artistName, albumTitle: b.albumTitle, genre: b.genre, language: b.language, allowDownload: b.allowDownload },
-    });
+    const { song } = await createSongFromAsset(asset, { tags, adminId: req.admin._id, publish, overrides });
     await audit(req, { action: 'song.create', targetType: 'song', targetId: song._id, metadata: { songName: song.songName, source: 'bulk-upload', accountId: song.storageAccountId } });
-    res.status(201).json({
-      status: 'created',
-      song: { _id: song._id, songName: song.songName, artistName: song.artistName, albumTitle: song.albumTitle, isPublished: song.isPublished, storageAccountId: song.storageAccountId, duration: song.duration, thumbUrl: imageVariant(song.coverImageUrl, 120) },
-    });
+    res.status(201).json({ status: 'created', song: createdSong(song) });
   } finally {
     await removeTemp(file);
   }
+}
+
+const createdSong = (song) => ({
+  _id: song._id, songName: song.songName, artistName: song.artistName, albumTitle: song.albumTitle, isPublished: song.isPublished,
+  storageAccountId: song.storageAccountId, duration: song.duration, thumbUrl: imageVariant(song.coverImageUrl, 120),
+});
+
+/** { status: 'name_exists', ... } when songs with this file's resolved title already exist. */
+async function nameConflict(tags, fileName, overrides) {
+  const names = resolveNames(tags, fileName, overrides);
+  const matches = await sameNameSongs(names.songName);
+  if (!matches.length) return null;
+  return {
+    status: 'name_exists', songName: names.songName, artistName: names.artistName,
+    matches: matches.map((m) => ({ _id: m._id, songName: m.songName, artistName: m.artistName, albumTitle: m.albumTitle, isPublished: m.isPublished })),
+  };
+}
+
+// ---------- direct uploads: the browser sends the file straight to storage (R2) ----------
+//
+// 1. prepare  -> duplicate / same-name checks, then signed upload URLs + a token
+// 2. browser  -> PUT the audio (and the resized cover) to storage
+// 3. complete -> verify the objects exist, record them, create the song
+// The server never touches the audio bytes, so a song is added in seconds. Files that need
+// converting for streaming are converted afterwards in the background (services/media/optimize).
+
+const AUDIO_TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', flac: 'audio/flac', ogg: 'audio/ogg' };
+const DIRECT_AUD = 'direct-upload';
+
+export async function directPrepare(req, res) {
+  const b = req.valid.body;
+  requireStorageChoice(req, b.accountId);
+  if (b.fileSize > storageConfig.maxAudioBytes) {
+    throw new ApiError(413, `File is larger than ${Math.round(storageConfig.maxAudioBytes / 1048576)} MB`, { code: 'FILE_TOO_LARGE' });
+  }
+  const sameFile = await MediaAsset.findOne({ checksum: b.checksum, status: 'stored' }).select('_id').lean();
+  if (sameFile) {
+    const owner = await Song.findOne({ audioAsset: sameFile._id }).select('songName artistName storageAccountId').lean();
+    if (owner) return res.json({ status: 'duplicate', song: owner });
+    return res.json({ status: 'server' }); // stored but not a song yet: the server path links it
+  }
+  const overrides = { artistName: b.artistName };
+  if (!b.allowDuplicateName) {
+    const held = await nameConflict(b.tags, b.fileName, overrides);
+    if (held) return res.json(held);
+  }
+
+  const ext = b.fileName.split('.').pop().toLowerCase();
+  const files = [{ key: 'audio', folder: 'audio', ext, contentType: AUDIO_TYPES[ext] }];
+  if (b.withCover) {
+    files.push({ key: 'cover', folder: 'covers', ext: 'jpg', contentType: 'image/jpeg' });
+    files.push({ key: 'coverThumb', folder: 'covers', suffix: '.300', ext: 'jpg', contentType: 'image/jpeg' });
+  }
+  const prepared = await getStorageManager().prepareDirect({ fileSize: b.fileSize, manualAccountId: b.accountId ?? null, files });
+  if (!prepared) return res.json({ status: 'server' });
+
+  const token = jwt.sign(
+    {
+      acc: prepared.accountId, key: prepared.files.audio.objectKey, cov: prepared.files.cover?.objectKey ?? null,
+      sum: b.checksum, size: b.fileSize, name: b.fileName.slice(0, 255), fmt: ext,
+    },
+    env.JWT_ADMIN_ACCESS_SECRET,
+    { subject: String(req.admin._id), audience: DIRECT_AUD, expiresIn: '2h', algorithm: 'HS256' },
+  );
+  const pick = (f) => f && { url: f.url, headers: f.headers };
+  res.json({
+    status: 'ready', token, accountId: prepared.accountId,
+    audio: pick(prepared.files.audio), cover: pick(prepared.files.cover), coverThumb: pick(prepared.files.coverThumb),
+  });
+}
+
+export async function directComplete(req, res) {
+  const b = req.valid.body;
+  let t;
+  try {
+    t = jwt.verify(b.token, env.JWT_ADMIN_ACCESS_SECRET, { audience: DIRECT_AUD, subject: String(req.admin._id), algorithms: ['HS256'] });
+  } catch {
+    throw ApiError.badRequest('Upload expired. Upload the file again.', { code: 'UPLOAD_TOKEN_INVALID' });
+  }
+  const sm = getStorageManager();
+  const publish = b.isPublished !== false && hasPermission(req.admin.role, PERMISSIONS.MUSIC_PUBLISH);
+  const overrides = { artistName: b.artistName, albumTitle: b.albumTitle, genre: b.genre, language: b.language, allowDownload: b.allowDownload };
+
+  let asset;
+  try {
+    asset = await sm.recordDirect({
+      kind: 'audio', accountId: t.acc, objectKey: t.key, format: t.fmt, checksum: t.sum, originalName: t.name, fileSize: t.size,
+      duration: b.tags.duration ?? null, bitrate: b.tags.bitrate ?? null, adminId: req.admin._id,
+    });
+  } catch (err) {
+    const existingId = err.code === 'DUPLICATE_FILE' ? err.details?.assetId : null;
+    if (!existingId) throw err;
+    const taken = await Song.findOne({ audioAsset: existingId }).select('songName artistName storageAccountId').lean();
+    if (taken) return res.json({ status: 'duplicate', song: taken });
+    asset = await MediaAsset.findById(existingId);
+  }
+  if (b.needsOptimize || ['wav', 'flac'].includes(t.fmt)) {
+    await MediaAsset.updateOne({ _id: asset._id, optimize: null }, { $set: { optimize: 'pending' } });
+  }
+
+  let coverAsset = null;
+  if (t.cov && b.coverChecksum) {
+    coverAsset = await sm.recordDirect({
+      kind: 'image', accountId: t.acc, objectKey: t.cov, format: 'jpg', checksum: b.coverChecksum,
+      originalName: 'embedded-cover.jpg', adminId: req.admin._id,
+    }).catch(() => null); // a cover is optional; never fail the song for it
+  }
+
+  const { song } = await createSongFromAsset(asset, { tags: b.tags, coverAsset, adminId: req.admin._id, publish, overrides });
+  await audit(req, { action: 'song.create', targetType: 'song', targetId: song._id, metadata: { songName: song.songName, source: 'direct-upload', accountId: song.storageAccountId } });
+  res.status(201).json({ status: 'created', song: createdSong(song) });
 }

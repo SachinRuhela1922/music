@@ -239,6 +239,53 @@ export class StorageManager {
     }
   }
 
+  // ---------- direct (browser -> storage) uploads ----------
+
+  /**
+   * Choose an account for a file the browser will upload itself, and sign the upload URLs.
+   * Returns null when the chosen account cannot take direct uploads (then the server-side
+   * upload is used). `files` = [{ key: 'audio', ext: 'mp3', contentType, folder }, ...]; all
+   * files of one call go to the same account under one id.
+   */
+  async prepareDirect({ fileSize = 0, manualAccountId = null, files }) {
+    const { accountId } = await this.selectAccount({ fileSize, manualAccountId });
+    const p = this.provider(accountId);
+    if (!p?.direct) return null;
+    const id = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+    const out = {};
+    for (const f of files) {
+      const objectKey = `${this.folder}/${f.folder}/${id}${f.suffix || ''}.${f.ext}`;
+      out[f.key] = { objectKey, ...(await p.presignPut(objectKey, f.contentType)) };
+    }
+    return { accountId, files: out };
+  }
+
+  /**
+   * Record a file the browser uploaded directly, after checking it really is in storage.
+   * Same result as uploadMedia(); an identical stored file gives DUPLICATE_FILE.
+   */
+  async recordDirect({ kind = 'audio', accountId, objectKey, format, duration = null, bitrate = null, checksum, originalName, fileSize, adminId }) {
+    const p = this.provider(accountId);
+    if (!p?.direct) throw ApiError.badRequest('This storage account does not take direct uploads', { code: 'STORAGE_UNAVAILABLE' });
+    const started = Date.now();
+    const found = await p.head(objectKey);
+    if (!found) throw ApiError.badRequest('The file did not reach storage. Upload it again.', { code: 'UPLOAD_MISSING' });
+    if (fileSize && found.size !== fileSize) {
+      throw ApiError.badRequest('The stored file is incomplete. Upload it again.', { code: 'UPLOAD_INCOMPLETE' });
+    }
+    const existing = await MediaAsset.findOne({ checksum, status: 'stored' }).lean();
+    if (existing) {
+      await DeletionJob.create({ storageProvider: p.provider, storageAccountId: accountId, objectKey, resourceType: kind === 'image' ? 'image' : 'video', deliveryType: 'upload', reason: 'duplicate_direct_upload' });
+      if (kind === 'image') return existing;
+      throw ApiError.conflict('This exact file has already been uploaded', { code: 'DUPLICATE_FILE', details: { assetId: existing._id } });
+    }
+    const res = {
+      objectKey, publicUrl: p.url(objectKey), bytes: found.size, format, duration, bitrate,
+      resourceType: kind === 'image' ? 'image' : 'video', deliveryType: 'upload',
+    };
+    return this.recordUpload({ kind, accountId, provider: p, res, checksum, originalName, fileSize: found.size, adminId, attempts: 1, started });
+  }
+
   async recordUpload({ kind = 'audio', accountId, provider, res, checksum, originalName, fileSize, adminId, attempts, started }) {
     let asset;
     try {

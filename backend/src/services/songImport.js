@@ -8,6 +8,7 @@ import { MediaAsset } from '../models/MediaAsset.js';
 import { getStorageManager } from './storage/index.js';
 import { findOrCreateAlbum, findOrCreateArtist, prewarmStream, refreshAlbumStats, refreshArtistStats } from './catalog.js';
 import { storageConfig } from '../config/storage.js';
+import { searchKey } from '../utils/slug.js';
 
 export const UNKNOWN_ARTIST = 'Unknown Artist';
 
@@ -84,19 +85,41 @@ async function storeEmbeddedCover(picture, adminId) {
  * in the app. Metadata comes from the file's tags, falling back to its name. Idempotent:
  * returns the existing song if this file already has one.
  */
-export async function createSongFromAsset(asset, { filePath = null, adminId = null, publish = true, overrides = {} } = {}) {
-  const existing = await Song.findOne({ audioAsset: asset._id });
-  if (existing) return { song: existing, created: false };
-
-  const tags = filePath ? await readTags(filePath) : {};
-  const guess = guessFromFilename(asset.originalName);
+/**
+ * Song title and artist from tags, falling back to the file name. `overrides` (batch defaults
+ * typed by the admin) win over both.
+ */
+export function resolveNames(tags = {}, originalName = '', overrides = {}) {
+  const guess = guessFromFilename(originalName);
   // Tags copied from video sites look like "Title | Code | Actor | @singer | …" with the label as
   // artist. Then the file name is the better source; otherwise just keep the first "|" segment.
   const junkTags = Boolean(tags.title && tags.title.includes('|'));
   const useName = junkTags && guess.artistName !== UNKNOWN_ARTIST;
   const tagTitle = tags.title ? clean(tags.title.split('|')[0]) : null;
-  const songName = overrides.songName || (useName ? guess.songName : tagTitle) || guess.songName;
-  const artistName = overrides.artistName || (useName ? guess.artistName : tags.artist) || guess.artistName;
+  return {
+    songName: overrides.songName || (useName ? guess.songName : tagTitle) || guess.songName,
+    artistName: overrides.artistName || (useName ? guess.artistName : clean(tags.artist)) || guess.artistName,
+  };
+}
+
+/** Songs that already use this title (case, accents and spacing ignored). */
+export function sameNameSongs(songName, { limit = 5 } = {}) {
+  const key = searchKey(songName);
+  if (!key) return [];
+  return Song.find({ nameKey: key }).sort({ _id: -1 }).limit(limit).select('songName artistName albumTitle isPublished').lean();
+}
+
+/**
+ * Creates the song record for an audio file that is already in storage, so it shows in the app.
+ * Metadata comes from `tags` (read by the caller), else from the file at `filePath`, else from
+ * the file name. Idempotent: returns the existing song if this file already has one.
+ */
+export async function createSongFromAsset(asset, { filePath = null, tags: givenTags = null, coverAsset = null, adminId = null, publish = true, overrides = {} } = {}) {
+  const existing = await Song.findOne({ audioAsset: asset._id });
+  if (existing) return { song: existing, created: false };
+
+  const tags = givenTags || (filePath ? await readTags(filePath) : {});
+  const { songName, artistName } = resolveNames(tags, asset.originalName, overrides);
 
   const artist = await findOrCreateArtist(artistName);
   const releaseDate = tags.year ? new Date(Date.UTC(tags.year, 0, 1)) : null;
@@ -104,7 +127,7 @@ export async function createSongFromAsset(asset, { filePath = null, adminId = nu
   const language = overrides.language || tags.language || null;
   const albumTitle = overrides.albumTitle || tags.album;
   const album = albumTitle ? await findOrCreateAlbum(albumTitle, artist._id, { releaseDate, genre }) : null;
-  const cover = tags.picture ? await storeEmbeddedCover(tags.picture, adminId) : null;
+  const cover = coverAsset || (tags.picture ? await storeEmbeddedCover(tags.picture, adminId) : null);
 
   const fields = storageFields(asset);
   if (!fields.duration && tags.duration) fields.duration = Math.round(tags.duration * 10) / 10;

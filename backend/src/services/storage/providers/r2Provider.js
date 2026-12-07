@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { S3Client, HeadBucketCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { pipeline } from 'node:stream/promises';
+import {
+  S3Client, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand, PutObjectCommand, GetObjectCommand, PutBucketCorsCommand,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
 import { parseFile } from 'music-metadata';
 import {
@@ -70,6 +74,58 @@ export function createR2Provider(account) {
     capacityBytes: account.capacityBytes,
     acceptsUploads: true,
 
+    /** Files can be sent straight from the browser to this account (presigned PUT). */
+    direct: true,
+
+    /** A short-lived URL the admin's browser PUTs one file to, and the headers it must send. */
+    async presignPut(key, contentType, { expiresIn = 3600 } = {}) {
+      const headers = { 'Content-Type': contentType, 'Cache-Control': CACHE };
+      const url = await getSignedUrl(
+        client,
+        new PutObjectCommand({ Bucket: account.bucket, Key: key, ContentType: contentType, CacheControl: CACHE }),
+        { expiresIn, signableHeaders: new Set(['content-type', 'cache-control']) },
+      );
+      return { url, headers, publicUrl: urlFor(key) };
+    },
+
+    /** Size of a stored object, or null when it does not exist. */
+    async head(key) {
+      try {
+        const res = await client.send(new HeadObjectCommand({ Bucket: account.bucket, Key: key }));
+        return { size: res.ContentLength ?? 0, contentType: res.ContentType };
+      } catch (err) {
+        if (err?.$metadata?.httpStatusCode === 404 || err?.name === 'NotFound') return null;
+        throw normalizeError(err);
+      }
+    },
+
+    /** Downloads an object to a local file. */
+    async download(key, filePath) {
+      try {
+        const res = await client.send(new GetObjectCommand({ Bucket: account.bucket, Key: key }));
+        await pipeline(res.Body, fs.createWriteStream(filePath));
+      } catch (err) {
+        throw normalizeError(err);
+      }
+    },
+
+    /** Lets browsers PUT presigned uploads (and read files) from any origin. */
+    async allowBrowserUploads() {
+      try {
+        await client.send(new PutBucketCorsCommand({
+          Bucket: account.bucket,
+          CORSConfiguration: {
+            CORSRules: [{
+              AllowedOrigins: ['*'], AllowedMethods: ['GET', 'HEAD', 'PUT'], AllowedHeaders: ['*'],
+              ExposeHeaders: ['ETag', 'Content-Length', 'Content-Range'], MaxAgeSeconds: 86400,
+            }],
+          },
+        }));
+      } catch (err) {
+        throw normalizeError(err);
+      }
+    },
+
     async ping() {
       try {
         await client.send(new HeadBucketCommand({ Bucket: account.bucket }));
@@ -102,6 +158,7 @@ export function createR2Provider(account) {
       return mediaSlot(() => this.uploadNow(filePath, opts));
     },
 
+    /** Transcodes (audio) or resizes (image) a local file, then stores it. Use upload(). */
     async uploadNow(filePath, { publicId, folder, resourceType = 'video' }) {
       const isImage = resourceType === 'image';
       const base = `${folder}/${publicId}`;

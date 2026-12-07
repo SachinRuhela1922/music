@@ -66,4 +66,35 @@ export const bulkUploadSchema = z.object({
   isPublished: boolish.optional(),
   allowDownload: boolish.optional(),
   accountId: songFields.accountId,
+  // Add the song even if another song already has the same name (the admin approved it).
+  allowDuplicateName: boolish.optional(),
+});
+
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/i, 'must be a SHA-256 hex digest').transform((v) => v.toLowerCase());
+const tagText = (max) => z.string().max(max * 4).optional().nullable().transform((v) => (v ? v.replace(/\s+/g, ' ').trim().slice(0, max) || undefined : undefined));
+
+/** Tags read from the file by the admin's browser (direct uploads). */
+export const browserTagsSchema = z.object({
+  title: tagText(200), artist: tagText(160), album: tagText(160), genre: tagText(60), language: tagText(60),
+  year: z.coerce.number().int().min(1900).max(2100).optional().nullable().catch(undefined),
+  lyrics: z.string().max(20000).optional().nullable().catch(undefined),
+  duration: z.coerce.number().min(0).max(24 * 3600).optional().nullable().catch(undefined),
+  bitrate: z.coerce.number().min(0).max(10_000_000).optional().nullable().catch(undefined),
+}).default({});
+
+/** Step 1 of a direct upload: checks + signed upload URLs. */
+export const directPrepareSchema = bulkUploadSchema.extend({
+  fileName: z.string().trim().min(1).max(255).regex(/\.(mp3|m4a|wav|flac|ogg)$/i, 'Allowed: .mp3, .m4a, .wav, .flac, .ogg'),
+  fileSize: z.number().int().positive(),
+  checksum: sha256,
+  tags: browserTagsSchema,
+  withCover: z.boolean().optional(),
+});
+
+/** Step 2 of a direct upload: after the browser stored the file(s). */
+export const directCompleteSchema = bulkUploadSchema.extend({
+  token: z.string().min(20).max(4000),
+  tags: browserTagsSchema,
+  coverChecksum: sha256.optional(),
+  needsOptimize: z.boolean().optional(),
 });

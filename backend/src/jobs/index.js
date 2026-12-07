@@ -1,5 +1,6 @@
 import { getStorageManager } from '../services/storage/index.js';
 import { importUnlinkedAudio } from '../services/songImport.js';
+import { optimizePending } from '../services/media/optimize.js';
 
 const timers = [];
 
@@ -24,6 +25,9 @@ export async function startJobs() {
     .then((r) => r.length && console.log(`[jobs] created ${r.filter((x) => x.created).length} song(s) from uploaded files`))
     .catch((err) => console.error('[jobs] song import failed:', err.message));
   every(30_000, 'deletion-queue', () => sm.processDeletionJobs());
+  // Browser uploads that need converting for streaming, one file at a time.
+  every(60_000, 'audio-optimize', () => optimizePending());
+  // Browser uploads need a CORS rule on each R2 bucket: set it once with npm run check:direct.
   // Cloudinary's Admin API is rate limited (hourly), so usage is refreshed sparingly.
   every(15 * 60_000, 'storage-usage', () => sm.refreshAll());
 }

@@ -305,3 +305,93 @@ test('bulk upload: each file becomes a song with batch defaults; duplicates repo
   assert.equal(draft.body.song.isPublished, false);
   assert.equal(await Song.countDocuments(), 3);
 });
+
+test('bulk upload: a song with an existing name waits for approval', async () => {
+  const up = (buf, name, fields = {}) => {
+    let r = request(app).post('/api/admin/songs/bulk-upload').set(adminAuth);
+    for (const [k, v] of Object.entries(fields)) r = r.field(k, String(v));
+    return r.attach('file', buf, name);
+  };
+  await up(mp3('n1'), 'Singer A - Tum Hi Ho.mp3').expect(201);
+  const held = await up(mp3('n2'), 'Singer B -  tum hi  HO.mp3').expect(200);
+  assert.equal(held.body.status, 'name_exists');
+  assert.equal(held.body.matches[0].artistName, 'Singer A');
+  assert.equal(await Song.countDocuments(), 1, 'not added before approval');
+  assert.equal(p1.calls.upload, 1, 'file not stored before approval');
+  const ok = await up(mp3('n2'), 'Singer B - Tum Hi Ho.mp3', { allowDuplicateName: 'true' }).expect(201);
+  assert.equal(ok.body.song.artistName, 'Singer B');
+  assert.equal(await Song.countDocuments(), 2);
+});
+
+test('direct upload: browser stores the file, server records it and creates the song', async () => {
+  // A provider that takes direct uploads (like R2): the "browser" writes into `stored`.
+  const stored = new Map();
+  const direct = fakeProvider(1, {
+    id: 'r2-1', provider: 'r2', direct: true,
+    async presignPut(key, contentType) { return { url: `https://put.test/${key}`, headers: { 'Content-Type': contentType }, publicUrl: `https://cdn.test/${key}` }; },
+    async head(key) { return stored.has(key) ? { size: stored.get(key) } : null; },
+    url: (key) => `https://cdn.test/${key}`,
+  });
+  const sm = new StorageManager([direct], { sleep: async () => {} });
+  setStorageManager(sm);
+  await sm.syncAccounts();
+  const sum = (c) => c.repeat(64);
+  const keyOf = (url) => url.replace('https://put.test/', '');
+
+  const prep = await request(app).post('/api/admin/songs/direct/prepare').set(adminAuth)
+    .send({ fileName: 'x.mp3', fileSize: 5000, checksum: sum('a'), tags: { title: 'Kesariya', artist: 'Arijit' }, withCover: true, genre: 'Pop' }).expect(200);
+  assert.equal(prep.body.status, 'ready');
+  assert.match(prep.body.audio.url, /\/audio\/.+\.mp3$/);
+  assert.match(prep.body.coverThumb.url, /\.300\.jpg$/);
+
+  // complete before the file arrived -> rejected
+  await request(app).post('/api/admin/songs/direct/complete').set(adminAuth).send({ token: prep.body.token, tags: {} }).expect(400);
+  stored.set(keyOf(prep.body.audio.url), 5000);
+  stored.set(keyOf(prep.body.cover.url), 900);
+  const done = await request(app).post('/api/admin/songs/direct/complete').set(adminAuth)
+    .send({ token: prep.body.token, tags: { title: 'Kesariya', artist: 'Arijit', duration: 268.4 }, coverChecksum: sum('c'), needsOptimize: true, genre: 'Pop' }).expect(201);
+  assert.equal(done.body.song.songName, 'Kesariya');
+  assert.equal(done.body.song.storageAccountId, 'r2-1');
+  const song = await Song.findById(done.body.song._id).lean();
+  assert.equal(song.genre, 'Pop');
+  assert.equal(song.duration, 268.4);
+  assert.match(song.coverImageUrl, /\.jpg$/);
+  const audio = await MediaAsset.findById(song.audioAsset).lean();
+  assert.equal(audio.optimize, 'pending', 'queued for background conversion');
+  assert.equal(direct.calls.upload, 0, 'server never handled the bytes');
+
+  // same file again -> duplicate; same name -> needs approval; tampered token -> rejected
+  const again = await request(app).post('/api/admin/songs/direct/prepare').set(adminAuth)
+    .send({ fileName: 'y.mp3', fileSize: 5000, checksum: sum('a'), tags: {} }).expect(200);
+  assert.equal(again.body.status, 'duplicate');
+  const same = await request(app).post('/api/admin/songs/direct/prepare').set(adminAuth)
+    .send({ fileName: 'z.mp3', fileSize: 10, checksum: sum('b'), tags: { title: 'kesariya ' } }).expect(200);
+  assert.equal(same.body.status, 'name_exists');
+  const approved = await request(app).post('/api/admin/songs/direct/prepare').set(adminAuth)
+    .send({ fileName: 'z.mp3', fileSize: 10, checksum: sum('b'), tags: { title: 'Kesariya' }, allowDuplicateName: true }).expect(200);
+  assert.equal(approved.body.status, 'ready');
+  await request(app).post('/api/admin/songs/direct/complete').set(adminAuth).send({ token: `${approved.body.token}x`, tags: {} }).expect(400);
+});
+
+test('direct prepare falls back to the server upload for accounts without direct uploads', async () => {
+  const r = await request(app).post('/api/admin/songs/direct/prepare').set(adminAuth)
+    .send({ fileName: 'x.mp3', fileSize: 10, checksum: 'd'.repeat(64), tags: {} }).expect(200);
+  assert.equal(r.body.status, 'server');
+});
+
+test('background optimize converts a pending direct upload and repoints the song', async () => {
+  const { optimizeNext } = await import('../src/services/media/optimize.js');
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const a = await request(app).post('/api/admin/songs/bulk-upload').set(adminAuth).attach('file', mp3('opt'), 'Singer - Opt.mp3').expect(201);
+  const song = await Song.findById(a.body.song._id).lean();
+  await MediaAsset.updateOne({ _id: song.audioAsset }, { $set: { optimize: 'pending' } });
+  const fetchFile = async () => { const f = path.join(os.tmpdir(), `opt-test-${Date.now()}`); await fs.writeFile(f, 'x'); return f; };
+  const fresh = await optimizeNext({ fetchFile });
+  assert.ok(fresh);
+  const after = await Song.findById(song._id).lean();
+  assert.equal(String(after.audioAsset), String(fresh._id));
+  assert.equal((await MediaAsset.findById(song.audioAsset).lean()).status, 'migrated');
+  assert.equal(await optimizeNext({ fetchFile }), null, 'nothing left');
+});

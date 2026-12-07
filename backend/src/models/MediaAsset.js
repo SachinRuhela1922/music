@@ -21,6 +21,10 @@ const mediaAssetSchema = new mongoose.Schema(
     status: { type: String, enum: ['stored', 'deleting', 'deleted', 'migrated'], default: 'stored', index: true },
     uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },
     deletedAt: Date,
+    // Direct uploads are stored as sent. Files that need converting for streaming (MP3s players
+    // cannot seek in, WAV/FLAC) are marked 'pending' and converted in the background.
+    optimize: { type: String, enum: ['pending', 'running', 'failed', null], default: null },
+    optimizeStartedAt: Date,
   },
   { timestamps: true, collection: 'mediaAssets' },
 );
@@ -28,6 +32,7 @@ const mediaAssetSchema = new mongoose.Schema(
 // Duplicate detection: the same bytes cannot be stored twice.
 mediaAssetSchema.index({ checksum: 1 }, { unique: true, partialFilterExpression: { status: 'stored' } });
 mediaAssetSchema.index({ storageAccountId: 1, status: 1 });
+mediaAssetSchema.index({ optimize: 1 }, { partialFilterExpression: { optimize: { $type: 'string' } } });
 mediaAssetSchema.index({ storageAccountId: 1, objectKey: 1 }, { unique: true });
 
 export const MediaAsset = mongoose.model('MediaAsset', mediaAssetSchema);

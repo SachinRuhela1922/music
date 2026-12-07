@@ -1,27 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, CircleAlert, CopyCheck, FolderUp, Loader2, Pause, Play, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { Check, CheckCircle2, CircleAlert, CopyCheck, FolderUp, Loader2, Pause, Play, RotateCcw, SkipForward, Trash2, TriangleAlert, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, apiUpload } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { Badge, Button, Card, Input } from '../components/ui/index.jsx';
 import { cn, formatBytes } from '../utils/format.js';
+import { inspectFile, putFile } from '../music/directUpload.js';
 
 const EXT = /\.(mp3|m4a|wav|flac|ogg)$/i;
 const MAX_BYTES = 100 * 1024 * 1024; // server limit (UPLOAD_MAX_AUDIO_MB)
-// The server transcodes one file at a time; 2 in flight lets the next file upload while the
-// previous one is being processed, without piling work onto the small API host.
-const CONCURRENCY = 2;
+// Files go straight from the browser to storage, so several can run at once.
+const CONCURRENCY = 4;
 // Gateway errors (server restarting, waking up or briefly overloaded) and dropped connections
 // are retried automatically. Retrying is safe: the server recognises an already-stored file.
 const RETRY_STATUSES = new Set([0, 502, 503, 504]);
 const RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+// Set when the browser cannot reach storage directly (e.g. CORS not set up yet): the rest of
+// the batch then goes through the server, which is slower but always works.
+let directBlocked = false;
+const ACTIVE = ['checking', 'uploading', 'processing'];
 let seq = 0;
 
 const STATUS = {
   queued: { label: 'Queued', tone: 'neutral' },
+  checking: { label: 'Checking', tone: 'accent' },
+  approval: { label: 'Needs approval', tone: 'warning' },
+  skipped: { label: 'Skipped', tone: 'neutral' },
   uploading: { label: 'Uploading', tone: 'accent' },
   processing: { label: 'Saving song', tone: 'accent' },
   done: { label: 'Added', tone: 'success' },
@@ -46,7 +53,7 @@ function DropZone({ onFiles, disabled }) {
       <Upload className="size-8 text-muted" />
       <div>
         <p className="font-medium">Drop audio files here</p>
-        <p className="text-sm text-muted">MP3, M4A, WAV, FLAC or OGG, up to 100 MB each. Every file becomes a song.</p>
+        <p className="text-sm text-muted">MP3, M4A, WAV, FLAC or OGG, up to 100 MB each. Every file becomes a song. A file whose song name already exists waits for your approval.</p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">
         <Button variant="secondary" disabled={disabled} onClick={() => files.current?.click()}><Upload className="size-4" /> Choose files</Button>
@@ -92,23 +99,77 @@ export default function BulkUploadPage() {
   }, []);
 
   const runOne = useCallback(async (item) => {
-    update(item.id, { status: 'uploading', progress: 0, error: null });
-    const fields = {
-      ...Object.fromEntries(Object.entries(defaults).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()])),
-      isPublished: String(defaults.isPublished),
-      allowDownload: String(defaults.allowDownload),
-    };
+    update(item.id, { status: 'checking', progress: 0, error: null, conflict: null });
+    const fields = Object.fromEntries(Object.entries(defaults).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, v.trim()]));
+    const flags = { isPublished: defaults.isPublished, allowDownload: defaults.allowDownload, allowDuplicateName: Boolean(item.approved) };
     let cancelled = false;
+    let current = null; // the request in flight, for cancel
+    jobs.current.set(item.id, { abort: () => { cancelled = true; current?.abort(); } });
+
+    const finish = (res) => {
+      if (res?.status === 'name_exists') {
+        update(item.id, { status: 'approval', progress: 0, conflict: { songName: res.songName, artistName: res.artistName, matches: res.matches } });
+      } else {
+        update(item.id, { status: res?.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res?.song ?? null, error: null });
+      }
+    };
+    const onProgress = (p) => update(item.id, p >= 1 ? { progress: 1, status: 'processing' } : { progress: p, status: 'uploading' });
+
+    // Slow path: the server receives, converts and stores the file.
+    const viaServer = async () => {
+      const job = apiUpload('/admin/songs/bulk-upload', {
+        file: item.file, fields: { ...fields, ...Object.fromEntries(Object.entries(flags).map(([k, v]) => [k, String(v)])) }, onProgress,
+      });
+      current = job;
+      return job.promise;
+    };
+
+    // Fast path: the browser sends the file straight to storage.
+    const direct = async () => {
+      const info = await inspectFile(item.file);
+      if (cancelled) throw Object.assign(new Error('Upload cancelled'), { cancelled: true });
+      const prep = await api('/admin/songs/direct/prepare', {
+        method: 'POST',
+        body: { ...fields, ...flags, fileName: item.file.name, fileSize: item.file.size, checksum: info.checksum, tags: info.tags, withCover: Boolean(info.cover) },
+      });
+      if (prep.status === 'server') return viaServer();
+      if (prep.status !== 'ready') return prep; // duplicate / name_exists
+      update(item.id, { status: 'uploading' });
+      const audio = putFile(prep.audio, item.file, (p) => update(item.id, { progress: Math.min(p, 0.99) }));
+      current = audio;
+      await audio.promise;
+      let coverChecksum;
+      if (info.cover && prep.cover && prep.coverThumb) {
+        try {
+          await Promise.all([putFile(prep.cover, info.cover.main).promise, putFile(prep.coverThumb, info.cover.thumb).promise]);
+          coverChecksum = info.cover.checksum;
+        } catch { /* a cover is optional */ }
+      }
+      update(item.id, { status: 'processing', progress: 1 });
+      return api('/admin/songs/direct/complete', {
+        method: 'POST',
+        body: { ...fields, ...flags, token: prep.token, tags: info.tags, coverChecksum, needsOptimize: info.needsOptimize },
+      });
+    };
+
     try {
       for (let attempt = 0; ; attempt++) {
-        const job = apiUpload('/admin/songs/bulk-upload', {
-          file: item.file, fields,
-          onProgress: (p) => update(item.id, p >= 1 ? { progress: 1, status: 'processing' } : { progress: p, status: 'uploading' }),
-        });
-        jobs.current.set(item.id, { abort: () => { cancelled = true; job.abort(); } });
         try {
-          const res = await job.promise;
-          update(item.id, { status: res?.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res?.song ?? null, error: null });
+          let res;
+          if (directBlocked) res = await viaServer();
+          else {
+            try {
+              res = await direct();
+            } catch (err) {
+              if (!err.storage || err.status !== 0 || cancelled) throw err;
+              // The browser could not reach storage at all (usually CORS): use the server instead.
+              directBlocked = true;
+              toast.warning('Direct upload to storage is blocked, using the slower server upload. Run "npm run check:direct" in backend to fix.');
+              update(item.id, { status: 'uploading', progress: 0 });
+              res = await viaServer();
+            }
+          }
+          finish(res);
           return;
         } catch (err) {
           if (err.cancelled || cancelled) { update(item.id, { status: 'cancelled' }); return; }
@@ -121,7 +182,7 @@ export default function BulkUploadPage() {
           update(item.id, { status: 'processing', error: `Server busy (${err.status || 'network'}), retrying in ${wait / 1000}s…` });
           await sleep(wait);
           if (cancelled) { update(item.id, { status: 'cancelled' }); return; }
-          update(item.id, { status: 'uploading', progress: 0, error: null });
+          update(item.id, { status: 'checking', progress: 0, error: null });
         }
       }
     } finally {
@@ -129,10 +190,13 @@ export default function BulkUploadPage() {
     }
   }, [defaults]);
 
+  const approve = (ids) => { setItems((l) => l.map((i) => (ids.includes(i.id) ? { ...i, status: 'queued', approved: true, conflict: null } : i))); setRunning(true); };
+  const skip = (ids) => setItems((l) => l.map((i) => (ids.includes(i.id) ? { ...i, status: 'skipped', conflict: null } : i)));
+
   // Scheduler: keep up to CONCURRENCY uploads in flight while running.
   useEffect(() => {
     if (!running) return;
-    const active = items.filter((i) => i.status === 'uploading' || i.status === 'processing').length;
+    const active = items.filter((i) => ACTIVE.includes(i.status)).length;
     const queued = items.filter((i) => i.status === 'queued');
     if (!queued.length && !active) {
       // The scheduler drives real uploads (an external process), so it lives in an effect.
@@ -140,7 +204,10 @@ export default function BulkUploadPage() {
       setRunning(false);
       const done = items.filter((i) => i.status === 'done').length;
       const failed = items.filter((i) => i.status === 'failed').length;
-      if (done || failed) toast[failed ? 'warning' : 'success'](`${done} song(s) added${failed ? `, ${failed} failed` : ''}`);
+      const waiting = items.filter((i) => i.status === 'approval').length;
+      if (done || failed || waiting) {
+        toast[failed || waiting ? 'warning' : 'success'](`${done} song(s) added${failed ? `, ${failed} failed` : ''}${waiting ? `, ${waiting} waiting for your approval (same name exists)` : ''}`);
+      }
       ['songs', 'overview', 'storage', 'storage-assets', 'song-filters', 'unlinked-audio'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
       return;
     }
@@ -150,7 +217,7 @@ export default function BulkUploadPage() {
     });
   }, [items, running, runOne, qc]);
 
-  const busy = items.some((i) => i.status === 'uploading' || i.status === 'processing');
+  const busy = items.some((i) => ACTIVE.includes(i.status));
   useEffect(() => {
     if (!busy) return undefined;
     const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
@@ -160,8 +227,9 @@ export default function BulkUploadPage() {
 
   const counts = useMemo(() => items.reduce((c, i) => ({ ...c, [i.status]: (c[i.status] || 0) + 1 }), {}), [items]);
   const totalBytes = items.reduce((n, i) => n + i.file.size, 0);
-  const doneBytes = items.reduce((n, i) => n + i.file.size * (['done', 'duplicate'].includes(i.status) ? 1 : i.status === 'uploading' || i.status === 'processing' ? i.progress : 0), 0);
+  const doneBytes = items.reduce((n, i) => n + i.file.size * (['done', 'duplicate'].includes(i.status) ? 1 : ACTIVE.includes(i.status) ? i.progress : 0), 0);
   const pending = (counts.queued || 0);
+  const needApproval = items.filter((i) => i.status === 'approval').map((i) => i.id);
 
   const cancelAll = () => {
     setRunning(false);
@@ -169,7 +237,7 @@ export default function BulkUploadPage() {
     jobs.current.forEach((j) => j.abort());
   };
   const retryFailed = () => { setItems((l) => l.map((i) => (['failed', 'cancelled'].includes(i.status) && i.file.size <= MAX_BYTES ? { ...i, status: 'queued', error: null, progress: 0 } : i))); setRunning(true); };
-  const clearFinished = () => setItems((l) => l.filter((i) => !['done', 'duplicate', 'cancelled'].includes(i.status)));
+  const clearFinished = () => setItems((l) => l.filter((i) => !['done', 'duplicate', 'cancelled', 'skipped'].includes(i.status)));
   const set = (k) => (e) => setDefaults((d) => ({ ...d, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
   if (!can('music:write')) return <p className="text-muted">You don’t have permission to upload music.</p>;
@@ -207,7 +275,7 @@ export default function BulkUploadPage() {
             <div className="mr-auto min-w-60 flex-1">
               <p className="text-sm">
                 <span className="font-medium">{items.length} file(s)</span>
-                <span className="text-muted"> · {formatBytes(totalBytes)} · {counts.done || 0} added · {counts.duplicate || 0} already added · {counts.failed || 0} failed · {pending} waiting</span>
+                <span className="text-muted"> · {formatBytes(totalBytes)} · {counts.done || 0} added · {counts.duplicate || 0} already added · {counts.failed || 0} failed{needApproval.length ? ` · ${needApproval.length} need approval` : ''} · {pending} waiting</span>
               </p>
               <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2">
                 <div className="h-full bg-accent transition-[width]" style={{ width: `${totalBytes ? (doneBytes / totalBytes) * 100 : 0}%` }} />
@@ -216,6 +284,8 @@ export default function BulkUploadPage() {
             {running
               ? <Button variant="secondary" onClick={() => setRunning(false)}><Pause className="size-4" /> Pause</Button>
               : <Button disabled={!pending} onClick={() => setRunning(true)}><Play className="size-4" /> {busy ? 'Resume' : `Upload ${pending} file(s)`}</Button>}
+            {needApproval.length > 0 && <Button variant="secondary" onClick={() => approve(needApproval)}><Check className="size-4" /> Approve all ({needApproval.length})</Button>}
+            {needApproval.length > 0 && <Button variant="ghost" onClick={() => skip(needApproval)}><SkipForward className="size-4" /> Skip all</Button>}
             {(counts.failed || counts.cancelled) && !running ? <Button variant="secondary" onClick={retryFailed}><RotateCcw className="size-4" /> Retry failed</Button> : null}
             {(busy || pending > 0) && <Button variant="ghost" onClick={cancelAll}><X className="size-4" /> Cancel all</Button>}
             {!busy && <Button variant="ghost" onClick={clearFinished}>Clear finished</Button>}
@@ -227,27 +297,39 @@ export default function BulkUploadPage() {
                   {i.status === 'done' ? <CheckCircle2 className="size-5 text-success" />
                     : i.status === 'duplicate' ? <CopyCheck className="size-5 text-muted" />
                       : i.status === 'failed' ? <CircleAlert className="size-5 text-danger" />
-                        : ['uploading', 'processing'].includes(i.status) ? <Loader2 className="size-5 animate-spin text-accent" /> : null}
+                        : i.status === 'approval' ? <TriangleAlert className="size-5 text-warning" />
+                        : ACTIVE.includes(i.status) ? <Loader2 className="size-5 animate-spin text-accent" /> : null}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{i.song ? `${i.song.songName} — ${i.song.artistName}` : i.file.name}</p>
                   <p className={cn('truncate text-xs', i.status === 'failed' ? 'text-danger' : 'text-muted')}>
                     {i.error || (i.song ? `${i.file.name} · ${i.song.storageAccountId ?? ''}${i.song.isPublished === false ? ' · draft' : ''}` : formatBytes(i.file.size))}
                   </p>
+                  {i.status === 'approval' && i.conflict && (
+                    <p className="truncate text-xs text-warning">
+                      “{i.conflict.songName}” ({i.conflict.artistName}) — already added: {i.conflict.matches.map((m) => `${m.songName} by ${m.artistName}${m.isPublished ? '' : ' (draft)'}`).join('; ')}
+                    </p>
+                  )}
                   {i.status === 'uploading' && (
                     <div className="mt-1 h-1 overflow-hidden rounded-full bg-surface-2"><div className="h-full bg-accent" style={{ width: `${i.progress * 100}%` }} /></div>
                   )}
                 </div>
                 <Badge tone={STATUS[i.status].tone}>{i.status === 'uploading' ? `${Math.round(i.progress * 100)}%` : STATUS[i.status].label}</Badge>
+                {i.status === 'approval' && (
+                  <>
+                    <Button variant="secondary" className="h-7 px-2 text-xs" onClick={() => approve([i.id])}><Check className="size-3.5" /> Approve</Button>
+                    <Button variant="ghost" className="h-7 px-2 text-xs" onClick={() => skip([i.id])}>Skip</Button>
+                  </>
+                )}
                 {i.status === 'failed' && i.file.size <= MAX_BYTES && (
                   <button className="rounded p-1.5 text-muted hover:text-white" aria-label={`Retry ${i.file.name}`}
                     onClick={() => { update(i.id, { status: 'queued', error: null }); setRunning(true); }}><RotateCcw className="size-4" /></button>
                 )}
-                {['queued', 'failed', 'cancelled', 'done', 'duplicate'].includes(i.status) && (
+                {['queued', 'failed', 'cancelled', 'done', 'duplicate', 'skipped', 'approval'].includes(i.status) && (
                   <button className="rounded p-1.5 text-muted hover:text-white" aria-label={`Remove ${i.file.name} from list`}
                     onClick={() => setItems((l) => l.filter((x) => x.id !== i.id))}><Trash2 className="size-4" /></button>
                 )}
-                {['uploading', 'processing'].includes(i.status) && (
+                {ACTIVE.includes(i.status) && (
                   <button className="rounded p-1.5 text-muted hover:text-white" aria-label={`Cancel ${i.file.name}`} onClick={() => jobs.current.get(i.id)?.abort()}><X className="size-4" /></button>
                 )}
               </li>
