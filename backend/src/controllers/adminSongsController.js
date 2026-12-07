@@ -14,6 +14,7 @@ import {
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { storageConfig } from '../config/storage.js';
+import { noteUploadActivity } from '../services/media/optimize.js';
 import {
   findOrCreateAlbum, findOrCreateArtist, imageVariant, prewarmStream, refreshAlbumStats, refreshArtistStats,
 } from '../services/catalog.js';
@@ -343,6 +344,7 @@ export async function importUnlinked(req, res) {
  * a song is reported as a duplicate instead of failing.
  */
 export async function bulkUploadOne(req, res) {
+  noteUploadActivity();
   const file = req.file;
   try {
     if (!file) throw ApiError.badRequest('Attach an audio file in the "file" field', { code: 'NO_FILE' });
@@ -414,6 +416,7 @@ const AUDIO_TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', fla
 const DIRECT_AUD = 'direct-upload';
 
 export async function directPrepare(req, res) {
+  noteUploadActivity();
   const b = req.valid.body;
   requireStorageChoice(req, b.accountId);
   if (b.fileSize > storageConfig.maxAudioBytes) {
@@ -456,6 +459,7 @@ export async function directPrepare(req, res) {
 }
 
 export async function directComplete(req, res) {
+  noteUploadActivity();
   const b = req.valid.body;
   let t;
   try {

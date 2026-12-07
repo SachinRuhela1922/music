@@ -13,6 +13,13 @@ import { storageConfig } from '../../config/storage.js';
 // seekable AAC pair (256 + 128 kbps); the song is repointed and the original removed.
 
 const STALE_MS = 30 * 60_000; // a conversion interrupted by a restart is picked up again
+const QUIET_MS = 3 * 60_000;
+
+// Converting takes all the CPU of a small host, which made uploads crawl. Upload requests call
+// noteUploadActivity(); conversions wait until no upload happened for QUIET_MS.
+let lastUploadAt = 0;
+export const noteUploadActivity = () => { lastUploadAt = Date.now(); };
+const uploadsActive = () => Date.now() - lastUploadAt < QUIET_MS;
 
 async function streamToTemp(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(15 * 60_000) });
@@ -23,7 +30,8 @@ async function streamToTemp(url) {
 }
 
 /** Converts the next pending file. Returns the new asset, or null when there was nothing to do. */
-export async function optimizeNext({ fetchFile = streamToTemp } = {}) {
+export async function optimizeNext({ fetchFile = streamToTemp, force = false } = {}) {
+  if (!force && uploadsActive()) return null;
   const asset = await MediaAsset.findOneAndUpdate(
     {
       kind: 'audio', status: 'stored',

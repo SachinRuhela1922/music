@@ -19,6 +19,8 @@ export const THUMB_SIZE = 300;
 function run(args, { timeoutMs = 10 * 60_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args], { windowsHide: true });
+    // Lowest CPU priority: on a small host the API must stay responsive while files convert.
+    try { os.setPriority(child.pid, 19); } catch { /* not permitted here: run at normal priority */ }
     let stderr = '';
     child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);

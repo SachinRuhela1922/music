@@ -388,10 +388,11 @@ test('background optimize converts a pending direct upload and repoints the song
   const song = await Song.findById(a.body.song._id).lean();
   await MediaAsset.updateOne({ _id: song.audioAsset }, { $set: { optimize: 'pending' } });
   const fetchFile = async () => { const f = path.join(os.tmpdir(), `opt-test-${Date.now()}`); await fs.writeFile(f, 'x'); return f; };
-  const fresh = await optimizeNext({ fetchFile });
+  assert.equal(await optimizeNext({ fetchFile }), null, "waits while uploads are active");
+  const fresh = await optimizeNext({ fetchFile, force: true });
   assert.ok(fresh);
   const after = await Song.findById(song._id).lean();
   assert.equal(String(after.audioAsset), String(fresh._id));
   assert.equal((await MediaAsset.findById(song.audioAsset).lean()).status, 'migrated');
-  assert.equal(await optimizeNext({ fetchFile }), null, 'nothing left');
+  assert.equal(await optimizeNext({ fetchFile, force: true }), null, "nothing left");
 });
