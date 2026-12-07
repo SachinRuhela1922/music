@@ -10,7 +10,14 @@ import { cn, formatBytes } from '../utils/format.js';
 
 const EXT = /\.(mp3|m4a|wav|flac|ogg)$/i;
 const MAX_BYTES = 100 * 1024 * 1024; // server limit (UPLOAD_MAX_AUDIO_MB)
-const CONCURRENCY = 3;
+// The server transcodes one file at a time; 2 in flight lets the next file upload while the
+// previous one is being processed, without piling work onto the small API host.
+const CONCURRENCY = 2;
+// Gateway errors (server restarting, waking up or briefly overloaded) and dropped connections
+// are retried automatically. Retrying is safe: the server recognises an already-stored file.
+const RETRY_STATUSES = new Set([0, 502, 503, 504]);
+const RETRY_DELAYS_MS = [5_000, 15_000, 30_000];
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 let seq = 0;
 
 const STATUS = {
@@ -91,16 +98,32 @@ export default function BulkUploadPage() {
       isPublished: String(defaults.isPublished),
       allowDownload: String(defaults.allowDownload),
     };
-    const job = apiUpload('/admin/songs/bulk-upload', {
-      file: item.file, fields,
-      onProgress: (p) => update(item.id, p >= 1 ? { progress: 1, status: 'processing' } : { progress: p }),
-    });
-    jobs.current.set(item.id, job);
+    let cancelled = false;
     try {
-      const res = await job.promise;
-      update(item.id, { status: res.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res.song });
-    } catch (err) {
-      update(item.id, err.cancelled ? { status: 'cancelled' } : { status: 'failed', error: err.message || 'Upload failed' });
+      for (let attempt = 0; ; attempt++) {
+        const job = apiUpload('/admin/songs/bulk-upload', {
+          file: item.file, fields,
+          onProgress: (p) => update(item.id, p >= 1 ? { progress: 1, status: 'processing' } : { progress: p, status: 'uploading' }),
+        });
+        jobs.current.set(item.id, { abort: () => { cancelled = true; job.abort(); } });
+        try {
+          const res = await job.promise;
+          update(item.id, { status: res?.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res?.song ?? null, error: null });
+          return;
+        } catch (err) {
+          if (err.cancelled || cancelled) { update(item.id, { status: 'cancelled' }); return; }
+          if (!RETRY_STATUSES.has(err.status) || attempt >= RETRY_DELAYS_MS.length) {
+            const busyMsg = RETRY_STATUSES.has(err.status) ? `Server busy or restarting (${err.status || 'network error'}). Try again in a minute.` : null;
+            update(item.id, { status: 'failed', error: busyMsg || err.message || 'Upload failed' });
+            return;
+          }
+          const wait = RETRY_DELAYS_MS[attempt];
+          update(item.id, { status: 'processing', error: `Server busy (${err.status || 'network'}), retrying in ${wait / 1000}s…` });
+          await sleep(wait);
+          if (cancelled) { update(item.id, { status: 'cancelled' }); return; }
+          update(item.id, { status: 'uploading', progress: 0, error: null });
+        }
+      }
     } finally {
       jobs.current.delete(item.id);
     }

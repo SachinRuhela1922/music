@@ -42,7 +42,7 @@ const tmpFile = (ext) => path.join(os.tmpdir(), `mp-${Date.now().toString(36)}-$
  */
 export async function toStreamAudioVariants(input, bitrates) {
   const outs = bitrates.map(() => tmpFile('.m4a'));
-  const args = ['-i', input];
+  const args = ['-threads', '1', '-i', input];
   bitrates.forEach((kbps, i) => {
     args.push(
       '-map', '0:a:0', '-vn', '-map_metadata', '-1',

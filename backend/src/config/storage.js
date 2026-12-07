@@ -111,6 +111,9 @@ const parsed = z
     STORAGE_FOLDER: z.string().default('music-platform'),
     UPLOAD_MAX_AUDIO_MB: num(100),
     UPLOAD_TMP_DIR: z.string().optional(),
+    // How many files are transcoded + uploaded to storage at the same time. Each one runs
+    // ffmpeg and buffers upload parts, so keep this at 1 on a 512 MB host (Render free plan).
+    MEDIA_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
   })
   .parse(process.env);
 
@@ -132,4 +135,5 @@ export const storageConfig = {
   folder: parsed.STORAGE_FOLDER,
   maxAudioBytes: Math.round(parsed.UPLOAD_MAX_AUDIO_MB * 1024 * 1024),
   tmpDir: parsed.UPLOAD_TMP_DIR,
+  mediaConcurrency: parsed.MEDIA_CONCURRENCY,
 };

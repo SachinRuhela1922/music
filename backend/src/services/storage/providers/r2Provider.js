@@ -6,6 +6,8 @@ import { parseFile } from 'music-metadata';
 import {
   toStreamAudioVariants, toJpeg, removeFiles, MAIN_AUDIO_KBPS, LITE_AUDIO_KBPS, COVER_SIZE, THUMB_SIZE,
 } from '../../media/transcode.js';
+import { storageConfig } from '../../../config/storage.js';
+import { createLimiter } from '../../../utils/semaphore.js';
 
 // One provider object per Cloudflare R2 account (S3-compatible API). Each account has its own
 // client and credentials, so accounts can never mix.
@@ -16,6 +18,10 @@ import {
 // Derived files share the main key, so delete and URL helpers can always find them.
 
 const CACHE = 'public, max-age=31536000, immutable';
+
+// Shared by every R2 account: several songs uploaded at once (bulk upload) are processed one
+// after another instead of all together, which ran the small server out of memory (HTTP 502).
+const mediaSlot = createLimiter(storageConfig.mediaConcurrency || 1);
 
 export const r2DerivedKey = (objectKey) =>
   objectKey.replace(/\.m4a$/i, `.${LITE_AUDIO_KBPS}.m4a`).replace(/\.jpg$/i, `.${THUMB_SIZE}.jpg`);
@@ -47,8 +53,8 @@ export function createR2Provider(account) {
     const upload = new Upload({
       client,
       params: { Bucket: account.bucket, Key: key, Body: fs.createReadStream(filePath), ContentType: contentType, CacheControl: CACHE },
-      queueSize: 4,
-      partSize: 10 * 1024 * 1024,
+      queueSize: 2, // parts buffered in memory: 2 x 5 MB per file
+      partSize: 5 * 1024 * 1024,
     });
     await upload.done();
     return (await fsp.stat(filePath)).size;
@@ -92,7 +98,11 @@ export function createR2Provider(account) {
       }
     },
 
-    async upload(filePath, { publicId, folder, resourceType = 'video' }) {
+    upload(filePath, opts) {
+      return mediaSlot(() => this.uploadNow(filePath, opts));
+    },
+
+    async uploadNow(filePath, { publicId, folder, resourceType = 'video' }) {
       const isImage = resourceType === 'image';
       const base = `${folder}/${publicId}`;
       const mainKey = `${base}${isImage ? '.jpg' : '.m4a'}`;
@@ -107,7 +117,8 @@ export function createR2Provider(account) {
           [main, derived] = await toStreamAudioVariants(filePath, [MAIN_AUDIO_KBPS, LITE_AUDIO_KBPS]);
         }
         const type = isImage ? 'image/jpeg' : 'audio/mp4';
-        const [mainBytes, derivedBytes] = await Promise.all([put(mainKey, main, type), put(derivedKey, derived, type)]);
+        const mainBytes = await put(mainKey, main, type);
+        const derivedBytes = await put(derivedKey, derived, type);
         let duration = null;
         if (!isImage) {
           const meta = await parseFile(main, { duration: true }).catch(() => null);

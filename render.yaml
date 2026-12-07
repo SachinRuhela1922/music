@@ -24,6 +24,9 @@ services:
         value: music
       - key: UPLOAD_MAX_AUDIO_MB
         value: "100"
+      # Files transcoded at once; 1 fits the free plan's 512 MB (more caused 502s in bulk upload).
+      - key: MEDIA_CONCURRENCY
+        value: "1"
       - key: MONGODB_URI
         sync: false
       - key: JWT_ACCESS_SECRET
