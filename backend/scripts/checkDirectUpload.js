@@ -10,13 +10,22 @@ let failed = 0;
 for (const p of sm.ordered.filter((x) => x.direct)) {
   const key = `${sm.folder}/_check/direct-${Date.now()}.mp3`;
   try {
-    await p.allowBrowserUploads();
+    try {
+      await p.allowBrowserUploads();
+      console.log(`  ${p.id}: CORS rule set`);
+    } catch (err) {
+      // Object Read & Write tokens cannot change bucket settings: the rule can be added in the
+      // Cloudflare dashboard instead (R2 > bucket > Settings > CORS policy). Test it anyway.
+      console.log(`  ${p.id}: could not set CORS with this token (${err.message}); checking the existing rule`);
+    }
     const { url, headers } = await p.presignPut(key, 'audio/mpeg');
     const pre = await fetch(url, {
       method: 'OPTIONS',
       headers: { Origin: 'https://sachin-music-admin.vercel.app', 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,cache-control' },
     });
-    if (!pre.ok || !pre.headers.get('access-control-allow-origin')) throw new Error(`CORS preflight refused (${pre.status})`);
+    if (!pre.ok || !pre.headers.get('access-control-allow-origin')) {
+      throw new Error(`browser uploads are blocked (CORS preflight ${pre.status}). Add the CORS policy to this bucket in the Cloudflare dashboard`);
+    }
     const body = Buffer.from('ID3 direct upload check');
     const put = await fetch(url, { method: 'PUT', headers, body });
     if (!put.ok) throw new Error(`PUT failed (${put.status}): ${(await put.text()).slice(0, 200)}`);
