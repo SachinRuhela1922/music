@@ -110,7 +110,7 @@ export default function BulkUploadPage() {
       if (res?.status === 'name_exists') {
         update(item.id, { status: 'approval', progress: 0, conflict: { songName: res.songName, artistName: res.artistName, matches: res.matches } });
       } else {
-        update(item.id, { status: res?.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res?.song ?? null, error: null });
+        update(item.id, { status: res?.status === 'duplicate' ? 'duplicate' : 'done', progress: 1, song: res?.song ?? null, error: null, via: res?.via, saveMs: res?.saveMs });
       }
     };
     const onProgress = (p) => update(item.id, p >= 1 ? { progress: 1, status: 'processing' } : { progress: p, status: 'uploading' });
@@ -121,7 +121,8 @@ export default function BulkUploadPage() {
         file: item.file, fields: { ...fields, ...Object.fromEntries(Object.entries(flags).map(([k, v]) => [k, String(v)])) }, onProgress,
       });
       current = job;
-      return job.promise;
+      const res = await job.promise;
+      return res && { ...res, via: 'server' };
     };
 
     // Fast path: the browser sends the file straight to storage.
@@ -146,10 +147,12 @@ export default function BulkUploadPage() {
         } catch { /* a cover is optional */ }
       }
       update(item.id, { status: 'processing', progress: 1 });
-      return api('/admin/songs/direct/complete', {
+      const saveStart = performance.now();
+      const res = await api('/admin/songs/direct/complete', {
         method: 'POST',
         body: { ...fields, ...flags, token: prep.token, tags: info.tags, coverChecksum, needsOptimize: info.needsOptimize },
       });
+      return { ...res, via: 'direct', saveMs: Math.round(performance.now() - saveStart) };
     };
 
     try {
@@ -303,7 +306,7 @@ export default function BulkUploadPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{i.song ? `${i.song.songName} — ${i.song.artistName}` : i.file.name}</p>
                   <p className={cn('truncate text-xs', i.status === 'failed' ? 'text-danger' : 'text-muted')}>
-                    {i.error || (i.song ? `${i.file.name} · ${i.song.storageAccountId ?? ''}${i.song.isPublished === false ? ' · draft' : ''}` : formatBytes(i.file.size))}
+                    {i.error || (i.song ? `${i.file.name} · ${i.song.storageAccountId ?? ''}${i.song.isPublished === false ? ' · draft' : ''}${i.via ? ` · ${i.via === 'direct' ? 'direct upload' : 'server upload (slow)'}` : ''}${i.saveMs != null ? ` · saved in ${(i.saveMs / 1000).toFixed(1)}s` : ''}` : formatBytes(i.file.size))}
                   </p>
                   {i.status === 'approval' && i.conflict && (
                     <p className="truncate text-xs text-warning">

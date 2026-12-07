@@ -52,6 +52,7 @@ songSchema.index({ audioAsset: 1 }, { unique: true }); // one song per stored fi
 songSchema.index({ isPublished: 1, _id: -1 }); // newest, cursor pagination
 songSchema.index({ isPublished: 1, playCount: -1, _id: -1 }); // trending
 songSchema.index({ isPublished: 1, nameKey: 1 }); // prefix suggestions
+songSchema.index({ nameKey: 1 }); // same-name check before upload
 songSchema.index({ artist: 1, isPublished: 1, playCount: -1 });
 songSchema.index({ album: 1, isPublished: 1 });
 songSchema.index({ isPublished: 1, genre: 1, _id: -1 });

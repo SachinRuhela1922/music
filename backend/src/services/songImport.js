@@ -114,7 +114,7 @@ export function sameNameSongs(songName, { limit = 5 } = {}) {
  * Metadata comes from `tags` (read by the caller), else from the file at `filePath`, else from
  * the file name. Idempotent: returns the existing song if this file already has one.
  */
-export async function createSongFromAsset(asset, { filePath = null, tags: givenTags = null, coverAsset = null, adminId = null, publish = true, overrides = {} } = {}) {
+export async function createSongFromAsset(asset, { filePath = null, tags: givenTags = null, coverAsset = null, adminId = null, publish = true, overrides = {}, deferStats = false } = {}) {
   const existing = await Song.findOne({ audioAsset: asset._id });
   if (existing) return { song: existing, created: false };
 
@@ -148,7 +148,10 @@ export async function createSongFromAsset(asset, { filePath = null, tags: givenT
     if (err.code === 11000) return { song: await Song.findOne({ audioAsset: asset._id }), created: false }; // created concurrently
     throw err;
   }
-  await Promise.all([refreshArtistStats(artist._id), refreshAlbumStats(album?._id)]);
+  const stats = Promise.all([refreshArtistStats(artist._id), refreshAlbumStats(album?._id)]);
+  // Song counts and artist/album artwork are display stats: a caller in a hurry may skip the wait.
+  if (deferStats) stats.catch((err) => console.error('[songs] stats refresh failed:', err.message));
+  else await stats;
   prewarmStream(song.audioUrl);
   return { song, created: true };
 }

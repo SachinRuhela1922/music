@@ -460,6 +460,7 @@ export async function directPrepare(req, res) {
 
 export async function directComplete(req, res) {
   noteUploadActivity();
+  const started = Date.now();
   const b = req.valid.body;
   let t;
   try {
@@ -471,6 +472,14 @@ export async function directComplete(req, res) {
   const publish = b.isPublished !== false && hasPermission(req.admin.role, PERMISSIONS.MUSIC_PUBLISH);
   const overrides = { artistName: b.artistName, albumTitle: b.albumTitle, genre: b.genre, language: b.language, allowDownload: b.allowDownload };
 
+  // Audio and cover are checked and recorded at the same time.
+  const coverJob = t.cov && b.coverChecksum
+    ? sm.recordDirect({
+      kind: 'image', accountId: t.acc, objectKey: t.cov, format: 'jpg', checksum: b.coverChecksum,
+      originalName: 'embedded-cover.jpg', adminId: req.admin._id,
+    }).catch(() => null) // a cover is optional; never fail the song for it
+    : Promise.resolve(null);
+
   let asset;
   try {
     asset = await sm.recordDirect({
@@ -479,24 +488,23 @@ export async function directComplete(req, res) {
     });
   } catch (err) {
     const existingId = err.code === 'DUPLICATE_FILE' ? err.details?.assetId : null;
-    if (!existingId) throw err;
+    if (!existingId) { await coverJob; throw err; }
     const taken = await Song.findOne({ audioAsset: existingId }).select('songName artistName storageAccountId').lean();
-    if (taken) return res.json({ status: 'duplicate', song: taken });
+    if (taken) { await coverJob; return res.json({ status: 'duplicate', song: taken }); }
     asset = await MediaAsset.findById(existingId);
   }
-  if (b.needsOptimize || ['wav', 'flac'].includes(t.fmt)) {
-    await MediaAsset.updateOne({ _id: asset._id, optimize: null }, { $set: { optimize: 'pending' } });
-  }
+  const stored = Date.now();
+  const needsOptimize = b.needsOptimize || ['wav', 'flac'].includes(t.fmt);
+  const [coverAsset] = await Promise.all([
+    coverJob,
+    needsOptimize ? MediaAsset.updateOne({ _id: asset._id, optimize: null }, { $set: { optimize: 'pending' } }) : null,
+  ]);
 
-  let coverAsset = null;
-  if (t.cov && b.coverChecksum) {
-    coverAsset = await sm.recordDirect({
-      kind: 'image', accountId: t.acc, objectKey: t.cov, format: 'jpg', checksum: b.coverChecksum,
-      originalName: 'embedded-cover.jpg', adminId: req.admin._id,
-    }).catch(() => null); // a cover is optional; never fail the song for it
-  }
+  const { song } = await createSongFromAsset(asset, { tags: b.tags, coverAsset, adminId: req.admin._id, publish, overrides, deferStats: true });
+  const ms = Date.now() - started;
+  res.status(201).json({ status: 'created', song: createdSong(song), timing: { ms, storageMs: stored - started } });
 
-  const { song } = await createSongFromAsset(asset, { tags: b.tags, coverAsset, adminId: req.admin._id, publish, overrides });
-  await audit(req, { action: 'song.create', targetType: 'song', targetId: song._id, metadata: { songName: song.songName, source: 'direct-upload', accountId: song.storageAccountId } });
-  res.status(201).json({ status: 'created', song: createdSong(song) });
+  // After the response: nothing below changes what the admin sees.
+  console.log(`[upload] direct ${t.name}: ${ms} ms (storage check ${stored - started} ms)`);
+  audit(req, { action: 'song.create', targetType: 'song', targetId: song._id, metadata: { songName: song.songName, source: 'direct-upload', accountId: song.storageAccountId } });
 }
