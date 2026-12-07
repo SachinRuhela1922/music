@@ -1,0 +1,44 @@
+# Render Blueprint for the backend API (Express). https://render.com/docs/blueprint-spec
+# Secrets (sync: false) are entered in the Render dashboard and never committed.
+services:
+  - type: web
+    name: sachin-music-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: backend
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: CORS_ORIGINS
+        value: https://sachin-music-admin.vercel.app
+      - key: CORS_ORIGIN_PATTERN
+        value: ^https://sachin-music-admin(-[a-z0-9-]+)?\.vercel\.app$
+      - key: STORAGE_FOLDER
+        value: music
+      - key: UPLOAD_MAX_AUDIO_MB
+        value: "100"
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_ADMIN_ACCESS_SECRET
+        generateValue: true
+      - key: CLOUDINARY_ACCOUNT_1_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_ACCOUNT_1_API_KEY
+        sync: false
+      - key: CLOUDINARY_ACCOUNT_1_API_SECRET
+        sync: false
+      - key: CLOUDINARY_ACCOUNT_2_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_ACCOUNT_2_API_KEY
+        sync: false
+      - key: CLOUDINARY_ACCOUNT_2_API_SECRET
+        sync: false
